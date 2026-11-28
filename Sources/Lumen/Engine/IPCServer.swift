@@ -348,6 +348,60 @@ final class IPCServer {
             doc.showToast("AI · \(L("更新图层", "Updated")) 「\(layer.name)」")
             done(.success(["layer": Self.toDict(doc.state.layers[idx]) ?? [:]]))
 
+        case "set_layer_mask":
+            guard doc.hasImage else {
+                done(.failure(IPCError(code: -32003, message: "No photo open"))); return
+            }
+            guard let idStr = params["layer_id"] as? String, let lid = UUID(uuidString: idStr),
+                  let idx = doc.state.layers.firstIndex(where: { $0.id == lid }) else {
+                done(.failure(IPCError(code: -32004, message: "Layer not found"))); return
+            }
+            var m = doc.state.layers[idx].mask
+            if let k = params["kind"] as? String, let kind = MaskKind(rawValue: k) { m.kind = kind }
+            if let inv = params["invert"] as? Bool { m.invert = inv }
+            if let f = params["feather"] as? Double { m.feather = max(0, min(100, f)) }
+            if let sx = params["start_x"] as? Double { m.startX = max(0, min(1, sx)) }
+            if let sy = params["start_y"] as? Double { m.startY = max(0, min(1, sy)) }
+            if let ex = params["end_x"] as? Double { m.endX = max(0, min(1, ex)) }
+            if let ey = params["end_y"] as? Double { m.endY = max(0, min(1, ey)) }
+            if let cx = params["center_x"] as? Double { m.centerX = max(0, min(1, cx)) }
+            if let cy = params["center_y"] as? Double { m.centerY = max(0, min(1, cy)) }
+            if let rx = params["radius_x"] as? Double { m.radiusX = max(0.04, min(0.95, rx)) }
+            if let ry = params["radius_y"] as? Double { m.radiusY = max(0.04, min(0.95, ry)) }
+            if let sf = params["softness"] as? Double { m.softness = max(0, min(100, sf)) }
+            if let lmin = params["luma_min"] as? Double { m.lumaMin = max(0, min(1, lmin)) }
+            if let lmax = params["luma_max"] as? Double { m.lumaMax = max(0, min(1, lmax)) }
+            if let lf = params["luma_falloff"] as? Double { m.lumaFalloff = max(0.01, min(0.5, lf)) }
+            if let tr = params["target_r"] as? Double { m.targetR = max(0, min(1, tr)) }
+            if let tg = params["target_g"] as? Double { m.targetG = max(0, min(1, tg)) }
+            if let tb = params["target_b"] as? Double { m.targetB = max(0, min(1, tb)) }
+            if let ct = params["color_tolerance"] as? Double { m.colorTolerance = max(0.02, min(1, ct)) }
+            if let cs = params["color_softness"] as? Double { m.colorSoftness = max(0.02, min(1, cs)) }
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+                doc.selectedLayerID = lid
+                doc.state.layers[idx].mask = m
+            }
+            doc.showToast("AI · \(L("设置蒙版", "Mask")) (\(m.kind.title))")
+            done(.success(["mask": Self.toDict(m) ?? [:]]))
+
+        case "add_spot_patch":
+            guard doc.hasImage else {
+                done(.failure(IPCError(code: -32003, message: "No photo open"))); return
+            }
+            guard let x = params["x"] as? Double, let y = params["y"] as? Double else {
+                done(.failure(IPCError(code: -32602, message: "Missing 'x' and 'y'"))); return
+            }
+            let r = max(0.005, min(0.15, params["radius"] as? Double ?? 0.025))
+            let sx = params["source_x"] as? Double ?? (x + 0.04 <= 0.96 ? x + 0.04 : max(0.04, x - 0.04))
+            let sy = params["source_y"] as? Double ?? y
+            let patch = SpotPatch(x: max(0, min(1, x)), y: max(0, min(1, y)), radius: r,
+                                  sourceX: max(0, min(1, sx)), sourceY: max(0, min(1, sy)))
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                doc.state.spots.append(patch)
+            }
+            doc.showToast("AI · \(L("污点修复", "Spot Heal"))")
+            done(.success(["spot_count": doc.state.spots.count]))
+
         case "layer_action":
             guard doc.hasImage else {
                 done(.failure(IPCError(code: -32003, message: "No photo open"))); return
@@ -551,8 +605,9 @@ final class IPCServer {
             let format = RenderEngine.ExportFormat(rawValue: fmtStr) ?? .jpeg
             let quality = (params["quality"] as? Double) ?? 0.92
             let maxSide = (params["max_side"] as? Double).map { CGFloat($0) }
+            let exifFrame = params["exif_frame"] as? Bool ?? false
             let url = URL(fileURLWithPath: (outPath as NSString).expandingTildeInPath)
-            doc.exportToURL(url, format: format, quality: quality, maxSide: maxSide) { res in
+            doc.exportToURL(url, format: format, quality: quality, maxSide: maxSide, includeExifFrame: exifFrame) { res in
                 switch res {
                 case .success(let u): done(.success(["output_path": u.path, "format": format.rawValue]))
                 case .failure(let e): done(.failure(IPCError(code: -32002, message: e.localizedDescription)))
@@ -577,6 +632,8 @@ final class IPCServer {
                     if let qt = params["quarter_turns"] as? Int { doc.state.crop.quarterTurns = ((qt % 4) + 4) % 4 }
                     if let fh = params["flip_h"] as? Bool { doc.state.crop.flipH = fh }
                     if let fv = params["flip_v"] as? Bool { doc.state.crop.flipV = fv }
+                    if let pv = params["perspective_v"] as? Double { doc.state.crop.perspectiveV = max(-45, min(45, pv)) }
+                    if let ph = params["perspective_h"] as? Double { doc.state.crop.perspectiveH = max(-45, min(45, ph)) }
                 }
             }
             doc.showToast("AI · \(L("裁剪与旋转", "Crop & Straighten"))")
@@ -593,8 +650,9 @@ final class IPCServer {
             let format = RenderEngine.ExportFormat(rawValue: fmtStr) ?? .jpeg
             let quality = (params["quality"] as? Double) ?? 0.92
             let maxSide = (params["max_side"] as? Double).map { CGFloat($0) }
+            let exifFrame = params["exif_frame"] as? Bool ?? false
             let dirURL = URL(fileURLWithPath: (outDir as NSString).expandingTildeInPath, isDirectory: true)
-            doc.exportAllToDirectory(dirURL, format: format, quality: quality, maxSide: maxSide) { res in
+            doc.exportAllToDirectory(dirURL, format: format, quality: quality, maxSide: maxSide, includeExifFrame: exifFrame) { res in
                 switch res {
                 case .success(let urls):
                     done(.success(["output_dir": dirURL.path, "count": urls.count, "files": urls.map { $0.path }]))
@@ -632,7 +690,7 @@ final class IPCServer {
             case "exposure", "contrast", "highlights", "shadows", "whites", "blacks": return 0
             case "temperature", "tint", "vibrance", "saturation": return 1
             case "texture", "clarity", "dehaze", "sharpen", "noiseReduction": return 2
-            case "vignette", "grain", "grainSize": return 3
+            case "vignette", "grain", "grainSize", "halation", "bloom": return 3
             case "shadowTint", "redHue", "redSaturation", "greenHue", "greenSaturation", "blueHue", "blueSaturation": return 4
             default: continue
             }

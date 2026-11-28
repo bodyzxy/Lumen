@@ -170,6 +170,86 @@ struct LayerInspector: View {
             ScrubRow(L("不透明度", "Opacity"), value: $layer.opacity, range: 0...100, defaultValue: 100,
                      help: "opacity", suffix: "%")
 
+            HStack(spacing: 8) {
+                Text(L("蒙版", "Mask"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Ink.text2)
+                Spacer()
+                if layer.mask.isActive {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { layer.mask.invert.toggle() }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(BareIconStyle(size: 24, active: layer.mask.invert))
+                    .help(L("反转蒙版", "Invert mask"))
+                }
+                Picker("", selection: $layer.mask.kind) {
+                    ForEach(MaskKind.allCases) { k in
+                        Text(k.title).tag(k)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(maxWidth: 140, alignment: .trailing)
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, layer.mask.isActive ? 2 : 6)
+
+            if layer.mask.kind == .radial {
+                ScrubRow(L("羽化", "Softness"), value: $layer.mask.softness, range: 0...100, defaultValue: 55)
+            } else if layer.mask.kind == .lumaRange {
+                ScrubRow(L("最低亮度", "Min Luma"), value: $layer.mask.lumaMin, range: 0...1, defaultValue: 0.55, decimals: 2)
+                ScrubRow(L("最高亮度", "Max Luma"), value: $layer.mask.lumaMax, range: 0...1, defaultValue: 1.0, decimals: 2)
+                ScrubRow(L("过渡羽化", "Falloff"), value: $layer.mask.lumaFalloff, range: 0.01...0.5, defaultValue: 0.15, decimals: 2)
+            } else if layer.mask.kind == .colorRange {
+                HStack(spacing: 8) {
+                    Text(L("目标色", "Target Color"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Ink.text2)
+                    Spacer()
+                    Circle()
+                        .fill(Color(red: layer.mask.targetR, green: layer.mask.targetG, blue: layer.mask.targetB))
+                        .frame(width: 14, height: 14)
+                        .overlay(Circle().stroke(Ink.lineStrong, lineWidth: 0.6))
+                    Button {
+                        doc.eyedropper = doc.eyedropper == .colorRangeMask(layer.id) ? nil : .colorRangeMask(layer.id)
+                    } label: {
+                        Image(systemName: "eyedropper")
+                    }
+                    .buttonStyle(BareIconStyle(size: 24, active: doc.eyedropper == .colorRangeMask(layer.id)))
+                    .help(L("吸取目标颜色", "Sample target color"))
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 4)
+                ScrubRow(L("颜色容差", "Tolerance"), value: $layer.mask.colorTolerance, range: 0.02...1.0, defaultValue: 0.28, decimals: 2)
+                ScrubRow(L("边缘柔和", "Softness"), value: $layer.mask.colorSoftness, range: 0.02...1.0, defaultValue: 0.25, decimals: 2)
+            } else if layer.mask.kind == .brush {
+                HStack(spacing: 8) {
+                    Button { doc.maskBrushErase = false } label: {
+                        Label(L("画笔", "Paint"), systemImage: "paintbrush.pointed")
+                    }
+                    .buttonStyle(GlassButtonStyle(prominent: !doc.maskBrushErase))
+                    Button { doc.maskBrushErase = true } label: {
+                        Label(L("橡皮", "Erase"), systemImage: "eraser")
+                    }
+                    .buttonStyle(GlassButtonStyle(prominent: doc.maskBrushErase))
+                    Spacer()
+                    Button(L("清空", "Clear")) {
+                        layer.mask.strokes.removeAll()
+                    }
+                    .buttonStyle(GlassButtonStyle())
+                    .disabled(layer.mask.strokes.isEmpty)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 4)
+                ScrubRow(L("笔刷大小", "Brush Size"), value: $doc.maskBrushSize, range: 0.01...0.25, defaultValue: 0.06, decimals: 2)
+                ScrubRow(L("硬度", "Hardness"), value: $doc.maskBrushHardness, range: 0...1, defaultValue: 0.5, decimals: 2)
+                ScrubRow(L("羽化", "Feather"), value: $layer.mask.feather, range: 0...100, defaultValue: 20)
+            }
+
             Rectangle().fill(Ink.line).frame(height: 0.5)
 
             ScrollView(.vertical, showsIndicators: false) {

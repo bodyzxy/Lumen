@@ -69,6 +69,8 @@ struct BasicSettings: Codable, Equatable {
     var vignette: Double = 0         // -100...100
     var grain: Double = 0            // 0...100
     var grainSize: Double = 25       // 0...100
+    var halation: Double = 0         // 0...100（胶片红橙光晕）
+    var bloom: Double = 0            // 0...100（高光柔光）
     // 校准（Camera Raw 的“校准”面板）
     var shadowTint: Double = 0       // -100...100  绿 ↔ 洋红
     var redHue: Double = 0           // -100...100
@@ -77,6 +79,39 @@ struct BasicSettings: Codable, Equatable {
     var greenSaturation: Double = 0
     var blueHue: Double = 0
     var blueSaturation: Double = 0
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
+        highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? 0
+        shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? 0
+        whites = try c.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        blacks = try c.decodeIfPresent(Double.self, forKey: .blacks) ?? 0
+        texture = try c.decodeIfPresent(Double.self, forKey: .texture) ?? 0
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? 0
+        dehaze = try c.decodeIfPresent(Double.self, forKey: .dehaze) ?? 0
+        vibrance = try c.decodeIfPresent(Double.self, forKey: .vibrance) ?? 0
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 0
+        sharpen = try c.decodeIfPresent(Double.self, forKey: .sharpen) ?? 0
+        noiseReduction = try c.decodeIfPresent(Double.self, forKey: .noiseReduction) ?? 0
+        vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
+        grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? 0
+        grainSize = try c.decodeIfPresent(Double.self, forKey: .grainSize) ?? 25
+        halation = try c.decodeIfPresent(Double.self, forKey: .halation) ?? 0
+        bloom = try c.decodeIfPresent(Double.self, forKey: .bloom) ?? 0
+        shadowTint = try c.decodeIfPresent(Double.self, forKey: .shadowTint) ?? 0
+        redHue = try c.decodeIfPresent(Double.self, forKey: .redHue) ?? 0
+        redSaturation = try c.decodeIfPresent(Double.self, forKey: .redSaturation) ?? 0
+        greenHue = try c.decodeIfPresent(Double.self, forKey: .greenHue) ?? 0
+        greenSaturation = try c.decodeIfPresent(Double.self, forKey: .greenSaturation) ?? 0
+        blueHue = try c.decodeIfPresent(Double.self, forKey: .blueHue) ?? 0
+        blueSaturation = try c.decodeIfPresent(Double.self, forKey: .blueSaturation) ?? 0
+    }
 }
 
 // MARK: - 调整图层（对应 PS「图像 › 调整」菜单 + Camera Raw 的 HSL 与颜色分级）
@@ -458,6 +493,89 @@ enum LayerBlendMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum MaskKind: String, Codable, CaseIterable, Identifiable {
+    case none
+    case linear
+    case radial
+    case lumaRange
+    case colorRange
+    case brush
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: return L("无蒙版", "None")
+        case .linear: return L("线性渐变", "Linear Gradient")
+        case .radial: return L("径向渐变", "Radial Gradient")
+        case .lumaRange: return L("亮度范围", "Luma Range")
+        case .colorRange: return L("色彩范围", "Color Range")
+        case .brush: return L("手绘画笔", "Brush")
+        }
+    }
+}
+
+struct MaskPoint: Codable, Equatable {
+    var x: Double
+    var y: Double
+}
+
+struct MaskBrushStroke: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var points: [MaskPoint]
+    var size: Double = 0.06         // 归一化直径（相对短边）
+    var hardness: Double = 0.5      // 0...1
+    var erase: Bool = false
+}
+
+struct LayerMask: Codable, Equatable {
+    var kind: MaskKind = .none
+    var invert: Bool = false
+    var feather: Double = 20          // 0...100
+
+    // 线性渐变（0...1，左上为原点）
+    var startX: Double = 0.5
+    var startY: Double = 0.0
+    var endX: Double = 0.5
+    var endY: Double = 0.65
+
+    // 径向渐变（0...1，左上为原点）
+    var centerX: Double = 0.5
+    var centerY: Double = 0.5
+    var radiusX: Double = 0.35
+    var radiusY: Double = 0.35
+    var softness: Double = 55         // 0...100
+
+    // 亮度范围蒙版（0...1）
+    var lumaMin: Double = 0.55
+    var lumaMax: Double = 1.0
+    var lumaFalloff: Double = 0.15
+
+    // 色彩范围蒙版
+    var targetR: Double = 0.85
+    var targetG: Double = 0.65
+    var targetB: Double = 0.55
+    var colorTolerance: Double = 0.28 // 0.02...1.0
+    var colorSoftness: Double = 0.25  // 0...1.0
+
+    // 手绘蒙版画笔
+    var strokes: [MaskBrushStroke] = []
+
+    var isActive: Bool { kind != .none }
+}
+
+/// 污点修复 / 仿制修补点
+struct SpotPatch: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var x: Double                     // 目标中心（0...1，左上为原点）
+    var y: Double
+    var radius: Double = 0.02         // 归一化半径（相对长边）
+    var sourceX: Double               // 采样源中心（0...1，左上为原点）
+    var sourceY: Double
+    var feather: Double = 0.45        // 0...1
+    var opacity: Double = 100         // 0...100
+}
+
 struct AdjustmentLayer: Identifiable, Codable, Equatable {
     var id = UUID()
     var kind: LayerKind
@@ -465,10 +583,11 @@ struct AdjustmentLayer: Identifiable, Codable, Equatable {
     var visible = true
     var opacity: Double = 100         // 0...100
     var blendMode: LayerBlendMode = .normal
+    var mask = LayerMask()
     var params = LayerParams()
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, name, visible, opacity, blendMode, params
+        case id, kind, name, visible, opacity, blendMode, mask, params
     }
 
     init(kind: LayerKind) {
@@ -484,11 +603,16 @@ struct AdjustmentLayer: Identifiable, Codable, Equatable {
         visible = try c.decodeIfPresent(Bool.self, forKey: .visible) ?? true
         opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 100
         blendMode = try c.decodeIfPresent(LayerBlendMode.self, forKey: .blendMode) ?? .normal
+        mask = try c.decodeIfPresent(LayerMask.self, forKey: .mask) ?? LayerMask()
         params = try c.decodeIfPresent(LayerParams.self, forKey: .params) ?? LayerParams()
     }
 
-    /// 把当前类型的参数恢复默认（保留载入的文件和取样结果）
+    /// 把当前类型的参数、混合模式、不透明度与蒙版恢复默认（保留载入的文件和取样结果）
     mutating func resetParams() {
+        visible = true
+        opacity = 100
+        blendMode = .normal
+        mask = LayerMask()
         let fresh = LayerParams()
         switch kind {
         case .curves: params.curves = fresh.curves
@@ -538,14 +662,41 @@ struct CropSettings: Codable, Equatable {
     var quarterTurns: Int = 0
     var flipH: Bool = false
     var flipV: Bool = false
+    /// 透视梯形校正（-45...45）
+    var perspectiveV: Double = 0
+    var perspectiveH: Double = 0
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 1
+        height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 1
+        straighten = try c.decodeIfPresent(Double.self, forKey: .straighten) ?? 0
+        quarterTurns = try c.decodeIfPresent(Int.self, forKey: .quarterTurns) ?? 0
+        flipH = try c.decodeIfPresent(Bool.self, forKey: .flipH) ?? false
+        flipV = try c.decodeIfPresent(Bool.self, forKey: .flipV) ?? false
+        perspectiveV = try c.decodeIfPresent(Double.self, forKey: .perspectiveV) ?? 0
+        perspectiveH = try c.decodeIfPresent(Double.self, forKey: .perspectiveH) ?? 0
+    }
 
     var isIdentity: Bool {
         abs(x) < 1e-4 && abs(y) < 1e-4
             && abs(width - 1) < 1e-4 && abs(height - 1) < 1e-4
             && abs(straighten) < 1e-3
+            && abs(perspectiveV) < 1e-2 && abs(perspectiveH) < 1e-2
             && ((quarterTurns % 4) + 4) % 4 == 0
             && !flipH && !flipV
     }
+}
+
+struct ExifInfo: Equatable {
+    var camera: String = ""
+    var lens: String = ""
+    var details: String = ""
+    var isEmpty: Bool { camera.isEmpty && details.isEmpty }
 }
 
 // MARK: - 整体编辑状态（撤销历史保存的就是它）
@@ -555,17 +706,19 @@ struct EditState: Codable, Equatable {
     /// 数组下标 0 是最底层，最后一个是最顶层（和 PS 一样，越上面越后计算）
     var layers: [AdjustmentLayer] = []
     var crop = CropSettings()
+    var spots: [SpotPatch] = []
 
     enum CodingKeys: String, CodingKey {
-        case basic, layers, crop
+        case basic, layers, crop, spots
     }
 
     init() {}
 
-    init(basic: BasicSettings = BasicSettings(), layers: [AdjustmentLayer] = [], crop: CropSettings = CropSettings()) {
+    init(basic: BasicSettings = BasicSettings(), layers: [AdjustmentLayer] = [], crop: CropSettings = CropSettings(), spots: [SpotPatch] = []) {
         self.basic = basic
         self.layers = layers
         self.crop = crop
+        self.spots = spots
     }
 
     init(from decoder: Decoder) throws {
@@ -573,5 +726,6 @@ struct EditState: Codable, Equatable {
         basic = try c.decodeIfPresent(BasicSettings.self, forKey: .basic) ?? BasicSettings()
         layers = try c.decodeIfPresent([AdjustmentLayer].self, forKey: .layers) ?? []
         crop = try c.decodeIfPresent(CropSettings.self, forKey: .crop) ?? CropSettings()
+        spots = try c.decodeIfPresent([SpotPatch].self, forKey: .spots) ?? []
     }
 }

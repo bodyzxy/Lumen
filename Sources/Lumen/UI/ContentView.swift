@@ -97,6 +97,7 @@ struct ExportSheet: View {
     @State private var quality: Double = 92
     @State private var sizeOption: Int = 0
     @State private var batchAll: Bool = false
+    @State private var includeExifFrame: Bool = false
 
     private let sizes: [(String, CGFloat?)] = [(L("原尺寸", "Original"), nil), ("3840", 3840), ("2048", 2048), ("1080", 1080)]
 
@@ -147,6 +148,15 @@ struct ExportSheet: View {
                 .padding(.bottom, 16)
             }
 
+            Toggle(isOn: $includeExifFrame) {
+                Text(L("EXIF 白边水印（相机型号 · 光圈 · 快门 · ISO）", "EXIF Gallery Frame (Camera · Aperture · Shutter · ISO)"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Ink.text2)
+            }
+            .toggleStyle(.checkbox)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 14)
+
             Rectangle().fill(Ink.line).frame(height: 0.5)
 
             HStack {
@@ -156,9 +166,9 @@ struct ExportSheet: View {
                 Spacer()
                 Button(batchAll ? L("选择文件夹并批量导出", "Choose Folder & Batch Export") : L("选择位置并导出", "Choose Location & Export")) {
                     if batchAll && doc.filmstrip.count > 1 {
-                        doc.exportAll(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1)
+                        doc.exportAll(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1, includeExifFrame: includeExifFrame)
                     } else {
-                        doc.export(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1)
+                        doc.export(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1, includeExifFrame: includeExifFrame)
                     }
                 }
                 .buttonStyle(GlassButtonStyle(prominent: true))

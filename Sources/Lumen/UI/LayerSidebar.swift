@@ -96,8 +96,12 @@ struct LayerRow: View {
                     .foregroundStyle(layer.visible ? Ink.text : Ink.text3)
                     .strikethrough(!layer.visible, color: Ink.text3)
                     .lineLimit(1)
-                if layer.opacity < 100 || layer.blendMode != .normal {
+                if layer.opacity < 100 || layer.blendMode != .normal || layer.mask.isActive {
                     HStack(spacing: 5) {
+                        if layer.mask.isActive {
+                            Image(systemName: layer.mask.kind == .brush ? "paintbrush.pointed" : "circle.lefthalf.filled")
+                                .font(.system(size: 9))
+                        }
                         if layer.blendMode != .normal {
                             Text(layer.blendMode.title)
                         }

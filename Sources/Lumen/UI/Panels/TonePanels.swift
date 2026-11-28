@@ -58,6 +58,9 @@ struct BasicPanel: View {
                     ScrubRow(L("颗粒", "Grain"), value: $basic.grain, range: 0...100, help: "basic.grain")
                     ScrubRow(L("颗粒大小", "Grain Size"), value: $basic.grainSize, range: 0...100, defaultValue: 25,
                              help: "basic.grainSize")
+                    MicroLabel("Film Optics").padding(.horizontal, 18).padding(.top, 12)
+                    ScrubRow(L("光晕", "Halation"), value: $basic.halation, range: 0...100)
+                    ScrubRow(L("柔光", "Bloom"), value: $basic.bloom, range: 0...100)
                 }
             case 4:
                 Group0 {
@@ -585,6 +588,9 @@ struct CropPanel: View {
             .padding(.vertical, 6)
 
             ScrubRow(L("水平拉直", "Straighten"), value: $crop.straighten, range: -45...45, decimals: 1, suffix: "°")
+            MicroLabel("Perspective").padding(.horizontal, 18).padding(.top, 8)
+            ScrubRow(L("垂直透视", "Vertical"), value: $crop.perspectiveV, range: -45...45, decimals: 1, suffix: "°")
+            ScrubRow(L("水平透视", "Horizontal"), value: $crop.perspectiveH, range: -45...45, decimals: 1, suffix: "°")
 
             MicroLabel("Aspect Ratio").padding(.horizontal, 18).padding(.top, 10)
             HStack(spacing: 6) {

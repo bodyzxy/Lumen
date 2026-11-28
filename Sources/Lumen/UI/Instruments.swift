@@ -430,6 +430,85 @@ struct InkToggleRow: View {
     }
 }
 
+/// RGB 分量波形图（左红、中绿、右蓝）
+private struct WaveformCanvas: View {
+    let h: Histogram
+
+    var body: some View {
+        Canvas { ctx, size in
+            let wCols = 64, wRows = 32
+            let bandW = size.width / 3.0
+            let colW = bandW / CGFloat(wCols)
+            let rowH = size.height / CGFloat(wRows)
+            let channels: [([Float], Color)] = [
+                (h.waveformR, Color(red: 0.9, green: 0.28, blue: 0.25)),
+                (h.waveformG, Color(red: 0.25, green: 0.72, blue: 0.38)),
+                (h.waveformB, Color(red: 0.28, green: 0.48, blue: 0.92))
+            ]
+            for (cIdx, (grid, col)) in channels.enumerated() {
+                guard grid.count == wCols * wRows else { continue }
+                let x0 = CGFloat(cIdx) * bandW
+                for c in 0..<wCols {
+                    for r in 0..<wRows {
+                        let v = grid[c * wRows + r]
+                        if v < 0.04 { continue }
+                        let rect = CGRect(x: x0 + CGFloat(c) * colW,
+                                          y: size.height - CGFloat(r + 1) * rowH,
+                                          width: max(1, colW),
+                                          height: max(1, rowH))
+                        ctx.fill(Path(rect), with: .color(col.opacity(Double(v) * 0.95)))
+                    }
+                }
+            }
+        }
+        .background(Color.black.opacity(0.03))
+    }
+}
+
+/// 矢量示波器（Cb/Cr 极坐标密度 + 肤色参考线）
+private struct VectorscopeCanvas: View {
+    let h: Histogram
+
+    var body: some View {
+        Canvas { ctx, size in
+            let cx = size.width / 2, cy = size.height / 2
+            let rad = min(cx, cy) - 4
+            // 外圆与十字参考线
+            let circle = Path(ellipseIn: CGRect(x: cx - rad, y: cy - rad, width: rad * 2, height: rad * 2))
+            ctx.stroke(circle, with: .color(Ink.lineStrong), lineWidth: 0.6)
+            ctx.stroke(Path { p in
+                p.move(to: CGPoint(x: cx - rad, y: cy)); p.addLine(to: CGPoint(x: cx + rad, y: cy))
+                p.move(to: CGPoint(x: cx, y: cy - rad)); p.addLine(to: CGPoint(x: cx, y: cy + rad))
+            }, with: .color(Ink.line), lineWidth: 0.5)
+
+            // 肤色参考线（I-line，约 123°）
+            let skinAngle = -123.0 * .pi / 180.0
+            ctx.stroke(Path { p in
+                p.move(to: CGPoint(x: cx, y: cy))
+                p.addLine(to: CGPoint(x: cx + rad * CGFloat(cos(skinAngle)), y: cy + rad * CGFloat(sin(skinAngle))))
+            }, with: .color(Color(red: 0.85, green: 0.55, blue: 0.35).opacity(0.7)), style: StrokeStyle(lineWidth: 0.9, dash: [3, 2]))
+
+            let vSize = 48
+            guard h.vectorscope.count == vSize * vSize else { return }
+            let box = (rad * 2) / CGFloat(vSize)
+            for vy in 0..<vSize {
+                for vx in 0..<vSize {
+                    let v = h.vectorscope[vy * vSize + vx]
+                    if v < 0.04 { continue }
+                    let px = cx - rad + CGFloat(vx) * box
+                    let py = cy - rad + CGFloat(vy) * box
+                    let cb = (Double(vx) / Double(vSize) - 0.5)
+                    let cr = (0.5 - Double(vy) / Double(vSize))
+                    let rgb = CM.fromYCbCr(0.55, cb, cr)
+                    let col = Color(red: CM.clamp(rgb.0), green: CM.clamp(rgb.1), blue: CM.clamp(rgb.2))
+                    ctx.fill(Path(CGRect(x: px, y: py, width: max(1.5, box), height: max(1.5, box))),
+                             with: .color(col.opacity(Double(v))))
+                }
+            }
+        }
+    }
+}
+
 struct InkSwitch: View {
     @Binding var isOn: Bool
 
@@ -541,29 +620,37 @@ struct HistogramShape: Shape {
 
 struct HistogramPanel: View {
     let histogram: Histogram?
-    @State private var showRGB = false
+    @State private var scopeMode = 0 // 0: Luma, 1: RGB, 2: Waveform, 3: Vectorscope
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(L("直方图", "Histogram")).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.text2)
+                Text(scopeTitle).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.text2)
                 HelpBadge(key: "histogram")
                 Spacer()
-                InkSegment([(false, L("亮度", "Luma")), (true, "RGB")], selection: $showRGB)
-                    .frame(width: 96)
+                InkSegment([
+                    (0, L("亮", "L")),
+                    (1, "RGB"),
+                    (2, L("波", "WF")),
+                    (3, L("矢", "VS"))
+                ], selection: $scopeMode)
+                .frame(width: 152)
             }
             ZStack {
                 // 四分之一参考线
-                HStack(spacing: 0) {
-                    ForEach(0..<4, id: \.self) { i in
-                        Rectangle().fill(Color.clear)
-                            .overlay(alignment: .trailing) {
-                                if i < 3 { Rectangle().fill(Ink.line).frame(width: 0.5) }
-                            }
+                if scopeMode != 3 {
+                    HStack(spacing: 0) {
+                        ForEach(0..<4, id: \.self) { i in
+                            Rectangle().fill(Color.clear)
+                                .overlay(alignment: .trailing) {
+                                    if i < 3 { Rectangle().fill(Ink.line).frame(width: 0.5) }
+                                }
+                        }
                     }
                 }
                 if let h = histogram {
-                    if showRGB {
+                    switch scopeMode {
+                    case 1:
                         Group {
                             HistogramShape(data: AnimatableVector(values: h.red), filled: true)
                                 .fill(Color(red: 0.85, green: 0.35, blue: 0.32).opacity(0.28))
@@ -573,21 +660,27 @@ struct HistogramPanel: View {
                                 .fill(Color(red: 0.32, green: 0.45, blue: 0.85).opacity(0.28))
                         }
                         .blendMode(.multiply)
-                    } else {
+                        HistogramShape(data: AnimatableVector(values: h.luma), filled: false)
+                            .stroke(Ink.text.opacity(0.7), lineWidth: 1)
+                    case 2:
+                        WaveformCanvas(h: h)
+                    case 3:
+                        VectorscopeCanvas(h: h)
+                    default:
                         HistogramShape(data: AnimatableVector(values: h.luma), filled: true)
                             .fill(LinearGradient(colors: [Ink.text.opacity(0.22), Ink.text.opacity(0.08)],
                                                  startPoint: .top, endPoint: .bottom))
+                        HistogramShape(data: AnimatableVector(values: h.luma), filled: false)
+                            .stroke(Ink.text.opacity(0.7), lineWidth: 1)
                     }
-                    HistogramShape(data: AnimatableVector(values: h.luma), filled: false)
-                        .stroke(Ink.text.opacity(0.7), lineWidth: 1)
                 } else {
                     Text(L("打开照片后显示", "Appears when a photo is open")).font(.system(size: 11)).foregroundStyle(Ink.text3)
                 }
             }
-            .frame(height: 78)
+            .frame(height: 82)
             .overlay(Rectangle().strokeBorder(Ink.line, lineWidth: 0.5))
             .animation(.easeOut(duration: 0.3), value: histogram)
-            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: showRGB)
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: scopeMode)
 
             HStack {
                 clipLabel(L("暗部溢出", "Shadow clipping"), histogram?.clipLow ?? 0)
@@ -597,6 +690,14 @@ struct HistogramPanel: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+    }
+
+    private var scopeTitle: String {
+        switch scopeMode {
+        case 2: return L("RGB 波形", "Waveform")
+        case 3: return L("矢量示波", "Vectorscope")
+        default: return L("直方图", "Histogram")
+        }
     }
 
     private func clipLabel(_ title: String, _ v: Double) -> some View {

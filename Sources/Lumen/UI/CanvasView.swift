@@ -43,6 +43,23 @@ struct CanvasView: View {
                         if doc.isCropping {
                             CropOverlay(crop: $doc.state.crop,
                                         size: CGSize(width: fitSize.width * doc.zoom, height: fitSize.height * doc.zoom))
+                        } else if doc.isSpotHealing {
+                            SpotHealOverlay(spots: $doc.state.spots,
+                                            brushRadius: doc.spotBrushRadius,
+                                            size: CGSize(width: fitSize.width * doc.zoom, height: fitSize.height * doc.zoom))
+                        } else if let lid = doc.selectedLayerID,
+                                  let lidx = doc.state.layers.firstIndex(where: { $0.id == lid }) {
+                            let mk = doc.state.layers[lidx].mask.kind
+                            if mk == .linear || mk == .radial {
+                                MaskOverlay(mask: $doc.state.layers[lidx].mask,
+                                            size: CGSize(width: fitSize.width * doc.zoom, height: fitSize.height * doc.zoom))
+                            } else if mk == .brush {
+                                BrushMaskOverlay(mask: $doc.state.layers[lidx].mask,
+                                                 brushSize: doc.maskBrushSize,
+                                                 hardness: doc.maskBrushHardness,
+                                                 erase: doc.maskBrushErase,
+                                                 size: CGSize(width: fitSize.width * doc.zoom, height: fitSize.height * doc.zoom))
+                            }
                         }
                     }
                     .id(id)
@@ -67,6 +84,10 @@ struct CanvasView: View {
                     }
                     if let mode = doc.eyedropper {
                         EyedropperBanner(text: mode.hint)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if doc.isSpotHealing {
+                        SpotHealBanner()
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     if let toast = doc.toast {
@@ -760,6 +781,7 @@ struct CanvasControlBar: View {
                         doc.activeBasicTab = 0
                         doc.isCropping = false
                     } else {
+                        doc.isSpotHealing = false
                         doc.selectedLayerID = nil
                         doc.showInspector = true
                         doc.activeBasicTab = 5
@@ -769,6 +791,15 @@ struct CanvasControlBar: View {
             } label: { Image(systemName: "crop") }
                 .buttonStyle(BareIconStyle(active: doc.isCropping))
                 .help(L("裁剪与旋转", "Crop & Straighten"))
+
+            Button {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) {
+                    doc.isCropping = false
+                    doc.isSpotHealing.toggle()
+                }
+            } label: { Image(systemName: "bandage") }
+                .buttonStyle(BareIconStyle(active: doc.isSpotHealing))
+                .help(L("污点修复 / 仿制", "Spot Heal / Clone"))
 
             divider
 
@@ -988,5 +1019,261 @@ private struct CropOverlay: View {
                 crop.x = nx; crop.y = ny; crop.width = nw; crop.height = nh
             }
             .onEnded { _ in startCrop = nil }
+    }
+}
+
+// MARK: - 交互式渐变/径向蒙版控制
+
+private struct MaskOverlay: View {
+    @Binding var mask: LayerMask
+    let size: CGSize
+
+    @State private var startMask: LayerMask?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if mask.kind == .linear {
+                let p0 = CGPoint(x: mask.startX * size.width, y: mask.startY * size.height)
+                let p1 = CGPoint(x: mask.endX * size.width, y: mask.endY * size.height)
+                Path { p in
+                    p.move(to: p0)
+                    p.addLine(to: p1)
+                }
+                .stroke(Color.white.opacity(0.8), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                .shadow(color: .black.opacity(0.45), radius: 2)
+                .allowsHitTesting(false)
+
+                knob(at: p0, filled: true)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if startMask == nil { startMask = mask }
+                        guard let s = startMask, size.width > 1, size.height > 1 else { return }
+                        mask.startX = max(0, min(1, s.startX + Double(v.translation.width / size.width)))
+                        mask.startY = max(0, min(1, s.startY + Double(v.translation.height / size.height)))
+                    }.onEnded { _ in startMask = nil })
+
+                knob(at: p1, filled: false)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if startMask == nil { startMask = mask }
+                        guard let s = startMask, size.width > 1, size.height > 1 else { return }
+                        mask.endX = max(0, min(1, s.endX + Double(v.translation.width / size.width)))
+                        mask.endY = max(0, min(1, s.endY + Double(v.translation.height / size.height)))
+                    }.onEnded { _ in startMask = nil })
+            } else if mask.kind == .radial {
+                let cx = mask.centerX * size.width
+                let cy = mask.centerY * size.height
+                let rx = mask.radiusX * size.width
+                let ry = mask.radiusY * size.height
+                Ellipse()
+                    .stroke(Color.white.opacity(0.85), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                    .frame(width: max(8, rx * 2), height: max(8, ry * 2))
+                    .position(x: cx, y: cy)
+                    .shadow(color: .black.opacity(0.45), radius: 2)
+                    .allowsHitTesting(false)
+
+                knob(at: CGPoint(x: cx, y: cy), filled: true)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if startMask == nil { startMask = mask }
+                        guard let s = startMask, size.width > 1, size.height > 1 else { return }
+                        mask.centerX = max(0, min(1, s.centerX + Double(v.translation.width / size.width)))
+                        mask.centerY = max(0, min(1, s.centerY + Double(v.translation.height / size.height)))
+                    }.onEnded { _ in startMask = nil })
+
+                knob(at: CGPoint(x: cx + rx, y: cy), filled: false)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if startMask == nil { startMask = mask }
+                        guard let s = startMask, size.width > 1, size.height > 1 else { return }
+                        mask.radiusX = max(0.04, min(0.95, s.radiusX + Double(v.translation.width / size.width)))
+                    }.onEnded { _ in startMask = nil })
+
+                knob(at: CGPoint(x: cx, y: cy + ry), filled: false)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        if startMask == nil { startMask = mask }
+                        guard let s = startMask, size.width > 1, size.height > 1 else { return }
+                        mask.radiusY = max(0.04, min(0.95, s.radiusY + Double(v.translation.height / size.height)))
+                    }.onEnded { _ in startMask = nil })
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func knob(at p: CGPoint, filled: Bool) -> some View {
+        Circle()
+            .fill(filled ? Color.white : Color.black.opacity(0.45))
+            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+            .frame(width: 12, height: 12)
+            .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+            .frame(width: 26, height: 26)
+            .contentShape(Rectangle())
+            .position(p)
+    }
+}
+
+// MARK: - 手绘蒙版画笔交互
+
+private struct BrushMaskOverlay: View {
+    @Binding var mask: LayerMask
+    let brushSize: Double
+    let hardness: Double
+    let erase: Bool
+    let size: CGSize
+
+    @State private var activeStrokeID: UUID?
+    @State private var hoverLoc: CGPoint?
+
+    var body: some View {
+        let diam = max(8, CGFloat(brushSize) * min(size.width, size.height))
+        ZStack(alignment: .topLeading) {
+            Color.white.opacity(0.001)
+                .frame(width: size.width, height: size.height)
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let p): hoverLoc = p
+                    case .ended: hoverLoc = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in
+                            hoverLoc = v.location
+                            let nx = max(0, min(1, Double(v.location.x / max(1, size.width))))
+                            let ny = max(0, min(1, Double(v.location.y / max(1, size.height))))
+                            let pt = MaskPoint(x: nx, y: ny)
+                            if let sid = activeStrokeID,
+                               let idx = mask.strokes.firstIndex(where: { $0.id == sid }) {
+                                mask.strokes[idx].points.append(pt)
+                            } else {
+                                let stroke = MaskBrushStroke(points: [pt], size: brushSize, hardness: hardness, erase: erase)
+                                activeStrokeID = stroke.id
+                                mask.strokes.append(stroke)
+                            }
+                        }
+                        .onEnded { _ in activeStrokeID = nil }
+                )
+
+            if let p = hoverLoc {
+                Circle()
+                    .stroke(erase ? Color.red.opacity(0.85) : Color.white.opacity(0.9), lineWidth: 1.2)
+                    .shadow(color: .black.opacity(0.45), radius: 1.5)
+                    .frame(width: diam, height: diam)
+                    .position(p)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+// MARK: - 污点修复 / 仿制交互
+
+private struct SpotHealOverlay: View {
+    @Binding var spots: [SpotPatch]
+    let brushRadius: Double
+    let size: CGSize
+
+    @State private var hoverLoc: CGPoint?
+    @State private var dragStart: CGPoint?
+
+    var body: some View {
+        let longSide = max(size.width, size.height)
+        let rPx = max(6, CGFloat(brushRadius) * longSide)
+        ZStack(alignment: .topLeading) {
+            Color.white.opacity(0.001)
+                .frame(width: size.width, height: size.height)
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let p): hoverLoc = p
+                    case .ended: hoverLoc = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { v in
+                            let nx = max(0, min(1, Double(v.location.x / max(1, size.width))))
+                            let ny = max(0, min(1, Double(v.location.y / max(1, size.height))))
+                            let offset = min(0.08, max(0.03, brushRadius * 2.4))
+                            let sx = nx + offset <= 0.96 ? nx + offset : max(0.04, nx - offset)
+                            spots.append(SpotPatch(x: nx, y: ny, radius: brushRadius, sourceX: sx, sourceY: ny))
+                        }
+                )
+
+            ForEach($spots) { $spot in
+                let tx = spot.x * size.width
+                let ty = spot.y * size.height
+                let sx = spot.sourceX * size.width
+                let sy = spot.sourceY * size.height
+                let sr = max(6, CGFloat(spot.radius) * longSide)
+
+                Path { p in
+                    p.move(to: CGPoint(x: sx, y: sy))
+                    p.addLine(to: CGPoint(x: tx, y: ty))
+                }
+                .stroke(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .allowsHitTesting(false)
+
+                Circle()
+                    .stroke(Color.white.opacity(0.85), lineWidth: 1.2)
+                    .frame(width: sr * 2, height: sr * 2)
+                    .position(x: tx, y: ty)
+                    .allowsHitTesting(false)
+
+                Circle()
+                    .strokeBorder(Color.yellow.opacity(0.9), style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+                    .background(Circle().fill(Color.black.opacity(0.25)))
+                    .frame(width: sr * 1.4, height: sr * 1.4)
+                    .position(x: sx, y: sy)
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { v in
+                                if dragStart == nil { dragStart = CGPoint(x: spot.sourceX, y: spot.sourceY) }
+                                guard let base = dragStart else { return }
+                                spot.sourceX = max(0, min(1, base.x + Double(v.translation.width / max(1, size.width))))
+                                spot.sourceY = max(0, min(1, base.y + Double(v.translation.height / max(1, size.height))))
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+            }
+
+            if let p = hoverLoc {
+                Circle()
+                    .stroke(Color.white.opacity(0.9), lineWidth: 1.2)
+                    .shadow(color: .black.opacity(0.4), radius: 1.5)
+                    .frame(width: rPx * 2, height: rPx * 2)
+                    .position(p)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+private struct SpotHealBanner: View {
+    @EnvironmentObject var doc: EditDocument
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bandage").font(.system(size: 12))
+            Text(L("污点修复：点击污点，拖动黄圈调整采样源", "Spot Heal: click blemish, drag yellow ring to move source"))
+                .font(.system(size: 11.5))
+            Slider(value: $doc.spotBrushRadius, in: 0.008...0.08)
+                .frame(width: 80)
+            if !doc.state.spots.isEmpty {
+                Button(L("撤销", "Undo")) {
+                    _ = doc.state.spots.popLast()
+                }
+                .buttonStyle(GlassButtonStyle())
+                Button(L("清空", "Clear")) {
+                    doc.state.spots.removeAll()
+                }
+                .buttonStyle(GlassButtonStyle())
+            }
+            Button(L("完成", "Done")) {
+                doc.isSpotHealing = false
+            }
+            .buttonStyle(GlassButtonStyle(prominent: true))
+        }
+        .foregroundStyle(Ink.text)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(GlassBackground(shape: Capsule()))
     }
 }

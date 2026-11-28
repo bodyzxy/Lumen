@@ -12,11 +12,13 @@ enum CompareMode: String {
 enum Eyedropper: Equatable {
     case whiteBalance
     case replaceColor(UUID)
+    case colorRangeMask(UUID)
 
     var hint: String {
         switch self {
         case .whiteBalance: return L("点击照片里本该是白色或灰色的地方", "Click something in the photo that should be white or gray")
         case .replaceColor: return L("点击要替换的颜色", "Click the color you want to replace")
+        case .colorRangeMask: return L("点击照片取样蒙版目标颜色", "Click the photo to sample mask color")
         }
     }
 }
@@ -25,6 +27,7 @@ enum Eyedropper: Equatable {
 final class PhotoSession {
     let id = UUID()
     let url: URL
+    let exif: ExifInfo
     let full: CIImage
     let preview: CIImage
     let thumbSource: CIImage
@@ -41,6 +44,7 @@ final class PhotoSession {
 
     init(url: URL, full: CIImage, preview: CIImage, thumbSource: CIImage, original: CGImage?) {
         self.url = url
+        self.exif = RenderEngine.readExif(from: url)
         self.full = full
         self.preview = preview
         self.thumbSource = thumbSource
@@ -134,6 +138,11 @@ final class EditDocument: ObservableObject {
     @Published var showInspector = true
     @Published var activeBasicTab = 0
     @Published var isCropping = false { didSet { if isCropping != oldValue { scheduleRender() } } }
+    @Published var isSpotHealing = false
+    @Published var spotBrushRadius: Double = 0.025
+    @Published var maskBrushSize: Double = 0.06
+    @Published var maskBrushHardness: Double = 0.5
+    @Published var maskBrushErase: Bool = false
     @Published var eyedropper: Eyedropper?
 
     var lutCache: [String: CubeLUT] = [:]
@@ -727,6 +736,13 @@ final class EditDocument: ObservableObject {
             guard let img = previewImage,
                   let idx = state.layers.firstIndex(where: { $0.id == id }) else { break }
             state.layers[idx].params.replaceColor.target = engine.sampleColor(img, at: p)
+        case .colorRangeMask(let id):
+            guard let img = previewImage,
+                  let idx = state.layers.firstIndex(where: { $0.id == id }) else { break }
+            let c = engine.sampleColor(img, at: p)
+            state.layers[idx].mask.targetR = c.r
+            state.layers[idx].mask.targetG = c.g
+            state.layers[idx].mask.targetB = c.b
         }
         eyedropper = nil
     }
@@ -877,7 +893,7 @@ final class EditDocument: ObservableObject {
 
     // MARK: - 导出
 
-    func export(format: RenderEngine.ExportFormat, quality: Double, maxSide: CGFloat?) {
+    func export(format: RenderEngine.ExportFormat, quality: Double, maxSide: CGFloat?, includeExifFrame: Bool = false) {
         guard let s = active else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.utType]
@@ -889,6 +905,7 @@ final class EditDocument: ObservableObject {
         let snapshot = state
         let luts = lutCache
         let full = s.full
+        let exif = s.exif
         renderQueue.async { [weak self] in
             guard let self = self else { return }
             var src = full
@@ -896,7 +913,7 @@ final class EditDocument: ObservableObject {
             let out = self.engine.process(src, state: snapshot, luts: luts)
             var message = L("已导出", "Exported")
             do {
-                try self.engine.export(out, to: url, format: format, quality: quality)
+                try self.engine.export(out, to: url, format: format, quality: quality, exif: exif, includeExifFrame: includeExifFrame)
             } catch {
                 message = L("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)")
             }
@@ -907,7 +924,7 @@ final class EditDocument: ObservableObject {
         }
     }
 
-    func exportAll(format: RenderEngine.ExportFormat, quality: Double, maxSide: CGFloat?) {
+    func exportAll(format: RenderEngine.ExportFormat, quality: Double, maxSide: CGFloat?, includeExifFrame: Bool = false) {
         guard !sessions.isEmpty else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -916,7 +933,7 @@ final class EditDocument: ObservableObject {
         panel.prompt = L("导出到此文件夹", "Export to Folder")
         guard panel.runModal() == .OK, let dir = panel.url else { return }
         showExportSheet = false
-        exportAllToDirectory(dir, format: format, quality: quality, maxSide: maxSide) { _ in }
+        exportAllToDirectory(dir, format: format, quality: quality, maxSide: maxSide, includeExifFrame: includeExifFrame) { _ in }
     }
 
     func exportAllToDirectory(
@@ -924,12 +941,13 @@ final class EditDocument: ObservableObject {
         format: RenderEngine.ExportFormat,
         quality: Double,
         maxSide: CGFloat?,
+        includeExifFrame: Bool = false,
         completion: @escaping (Result<[URL], Error>) -> Void
     ) {
         if let id = activeID, let idx = sessions.firstIndex(where: { $0.id == id }) {
             sessions[idx].state = state
         }
-        let items = sessions.map { ($0.url.deletingPathExtension().lastPathComponent, $0.full, $0.state) }
+        let items = sessions.map { ($0.url.deletingPathExtension().lastPathComponent, $0.full, $0.state, $0.exif) }
         guard !items.isEmpty else {
             completion(.success([]))
             return
@@ -959,7 +977,7 @@ final class EditDocument: ObservableObject {
                     }
                     usedNames.insert(candidate)
                     let dest = dir.appendingPathComponent(candidate)
-                    try self.engine.export(out, to: dest, format: format, quality: quality)
+                    try self.engine.export(out, to: dest, format: format, quality: quality, exif: item.3, includeExifFrame: includeExifFrame)
                     exportedURLs.append(dest)
                 }
                 DispatchQueue.main.async {
@@ -1117,7 +1135,7 @@ final class EditDocument: ObservableObject {
         }
     }
 
-    func exportToURL(_ url: URL, format: RenderEngine.ExportFormat, quality: Double, maxSide: CGFloat?, completion: @escaping (Result<URL, Error>) -> Void) {
+    func exportToURL(_ url: URL, format: RenderEngine.ExportFormat, quality: Double, maxSide: CGFloat?, includeExifFrame: Bool = false, completion: @escaping (Result<URL, Error>) -> Void) {
         guard let s = active else {
             completion(.failure(NSError(domain: "Lumen", code: 404, userInfo: [NSLocalizedDescriptionKey: "No active photo"])))
             return
@@ -1126,13 +1144,14 @@ final class EditDocument: ObservableObject {
         let snapshot = state
         let luts = lutCache
         let full = s.full
+        let exif = s.exif
         renderQueue.async { [weak self] in
             guard let self = self else { return }
             var src = full
             if let m = maxSide { src = RenderEngine.downscale(src, maxSide: m) }
             let out = self.engine.process(src, state: snapshot, luts: luts)
             do {
-                try self.engine.export(out, to: url, format: format, quality: quality)
+                try self.engine.export(out, to: url, format: format, quality: quality, exif: exif, includeExifFrame: includeExifFrame)
                 DispatchQueue.main.async {
                     self.isExporting = false
                     self.showToast(L("已导出", "Exported"))

@@ -271,10 +271,12 @@ struct ThresholdPanel: View {
 
 struct LUTPanel: View {
     @EnvironmentObject var doc: EditDocument
+    @ObservedObject private var library = LutLibrary.shared
     let layerID: UUID
     @Binding var params: LUTParams
 
     var body: some View {
+        let libId = userLutIdFromPath(params.path)
         VStack(alignment: .leading, spacing: 0) {
             FileRow(title: params.path == nil ? L("未选择 LUT", "No LUT selected") : params.displayName,
                     subtitle: status, buttonTitle: params.path == nil ? L("选择…", "Choose…") : L("更换…", "Change…")) {
@@ -282,6 +284,37 @@ struct LUTPanel: View {
             }
             ScrubRow(L("强度", "Strength"), value: $params.intensity, range: 0...100, defaultValue: 100,
                      help: "lut.intensity", suffix: "%")
+            if !library.entries.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    MicroLabel(L("从胶片 LUT 库选择", "From Film LUT Library"))
+                    FlowLayout(spacing: 6) {
+                        ForEach(library.entries) { entry in
+                            let selected = libId == entry.id
+                            Button {
+                                doc.selectLibraryLUT(for: layerID, entry: entry)
+                            } label: {
+                                Text(entry.name)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(selected ? Color.white : Ink.text2)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(selected ? Ink.text : Ink.wash)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(selected ? Ink.text : Ink.line, lineWidth: 0.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+            }
         }
         .padding(.vertical, 6)
     }
@@ -289,7 +322,50 @@ struct LUTPanel: View {
     private var status: String {
         guard let path = params.path else { return L("3D .cube 格式，达芬奇、PR、PS 通用", "3D .cube — works in Resolve, Premiere and Photoshop") }
         if let lut = doc.lutCache[path] { return L("\(lut.size)³ · 已载入", "\(lut.size)³ · loaded") }
+        if userLutIdFromPath(path) != nil {
+            return L("胶片 LUT 库中找不到该文件，请重新选择或导入", "LUT missing from library — please choose or import again")
+        }
         return L("文件找不到了，请重新选择", "File not found — please choose again")
+    }
+}
+
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? 280
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(ProposedViewSize(width: maxW, height: nil))
+            if x > 0 && x + sz.width > maxW {
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            rowH = max(rowH, sz.height)
+            x += sz.width + spacing
+        }
+        return CGSize(width: maxW, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxW = bounds.width
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(ProposedViewSize(width: maxW, height: nil))
+            if x > bounds.minX && x + sz.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + spacing
+                rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: min(sz.width, maxW), height: sz.height))
+            rowH = max(rowH, sz.height)
+            x += sz.width + spacing
+        }
     }
 }
 

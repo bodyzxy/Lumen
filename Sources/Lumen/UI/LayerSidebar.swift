@@ -73,9 +73,19 @@ struct LayerSidebar: View {
                         .transition(.focusPull)
                 }
             }
+
+            UserLutSection()
         }
         .listStyle(.sidebar)
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: doc.hasImage)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty else { return false }
+            let cubes = urls.filter { $0.pathExtension.lowercased() == "cube" }
+            let others = urls.filter { $0.pathExtension.lowercased() != "cube" }
+            if !others.isEmpty { doc.open(urls: others) }
+            if !cubes.isEmpty { doc.importLuts(urls: cubes) }
+            return !cubes.isEmpty || !others.isEmpty
+        }
     }
 }
 
@@ -213,6 +223,245 @@ struct PresetTile: View {
         .help(preset.subtitle)
         .onHover { h in withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { hover = h } }
         .disabled(!doc.hasImage)
+    }
+}
+
+// MARK: - 用户胶片 LUT 库（支持导入 .cube 并生成实时缩略图）
+
+struct UserLutSection: View {
+    @EnvironmentObject var doc: EditDocument
+    @ObservedObject private var library = LutLibrary.shared
+    @State private var renamingId: String?
+
+    var body: some View {
+        Section {
+            if library.entries.isEmpty {
+                Button {
+                    doc.presentImportLutsPanel()
+                } label: {
+                    Text(L("点击或拖入 .cube 文件添加胶片 LUT（如 Classic Neg、Portra 400）",
+                           "Click or drop .cube files to add film LUTs (e.g. Classic Neg, Portra 400)"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Ink.text3)
+                        .lineSpacing(3)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Ink.lineStrong, style: StrokeStyle(lineWidth: 0.7, dash: [4, 3]))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .selectionDisabled()
+                .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
+            } else if doc.hasImage {
+                let activeId = doc.activeUserLutId
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 12) {
+                    ForEach(library.entries) { entry in
+                        UserLutTile(
+                            entry: entry,
+                            image: doc.presetThumbnails[userLutPath(entry.id)],
+                            active: activeId == entry.id,
+                            renaming: renamingId == entry.id,
+                            onStartRename: { renamingId = entry.id },
+                            onEndRename: { renamingId = nil }
+                        )
+                    }
+                }
+                .selectionDisabled()
+                .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
+            } else {
+                ForEach(library.entries) { entry in
+                    UserLutCompactRow(
+                        entry: entry,
+                        renaming: renamingId == entry.id,
+                        onStartRename: { renamingId = entry.id },
+                        onEndRename: { renamingId = nil }
+                    )
+                    .selectionDisabled()
+                }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Text(L("胶片 LUT", "Film LUTs"))
+                HelpBadge(key: "filmLuts")
+                Spacer()
+                Button {
+                    library.openDir()
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 11, weight: .light))
+                }
+                .buttonStyle(BareIconStyle(size: 22))
+                .help(L("打开 LUT 文件夹（可直接放入 .cube，再点导入或刷新）", "Open LUTs folder"))
+                Button {
+                    doc.presentImportLutsPanel()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(BareIconStyle(size: 22))
+                .help(L("导入 .cube 胶片 LUT（可多选，也支持直接拖入窗口）", "Import .cube film LUTs (or drag & drop into window)"))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            doc.refreshLutLibrary()
+        }
+    }
+}
+
+private struct UserLutTile: View {
+    @EnvironmentObject var doc: EditDocument
+    let entry: UserLutEntry
+    let image: CGImage?
+    let active: Bool
+    let renaming: Bool
+    let onStartRename: () -> Void
+    let onEndRename: () -> Void
+
+    @State private var hover = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    private func commitRename() {
+        let next = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        onEndRename()
+        if !next.isEmpty && next != entry.name {
+            doc.renameUserLut(entry, to: next)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                doc.applyUserLut(entry, mode: .layer)
+            } label: {
+                ZStack {
+                    Rectangle().fill(Ink.washStrong)
+                    if let img = image {
+                        Image(decorative: img, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                            .transition(.opacity)
+                    }
+                }
+                .frame(height: 62)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .overlay(
+                    Rectangle().strokeBorder(
+                        active ? Ink.text : Color.black.opacity(0.06),
+                        lineWidth: active ? 1.5 : 0.5
+                    )
+                )
+                .shadow(color: .black.opacity(hover ? 0.14 : (active ? 0.06 : 0)), radius: 8, x: 0, y: 4)
+                .scaleEffect(hover ? 1.035 : 1)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("\(entry.name) · \(entry.size)³ LUT（点击保留基础调整并套用，右键可重置或管理）",
+                    "\(entry.name) · \(entry.size)³ LUT"))
+            .onHover { h in withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { hover = h } }
+
+            if renaming {
+                TextField("", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Ink.text)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(Ink.wash)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Ink.lineStrong, lineWidth: 0.5))
+                    .focused($focused)
+                    .onSubmit { commitRename() }
+                    .onExitCommand { onEndRename() }
+                    .onChange(of: focused) { _, isFocused in
+                        if !isFocused && renaming { commitRename() }
+                    }
+                    .onAppear {
+                        draft = entry.name
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { focused = true }
+                    }
+            } else {
+                Text(entry.name)
+                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active || hover ? Ink.text : Ink.text2)
+                    .lineLimit(1)
+                    .onTapGesture { doc.applyUserLut(entry, mode: .layer) }
+            }
+        }
+        .contextMenu {
+            Button(L("套用（保留基础调整）", "Apply (Keep Basic)")) { doc.applyUserLut(entry, mode: .layer) }
+            Button(L("重置并套用", "Reset & Apply")) { doc.applyUserLut(entry, mode: .resetAll) }
+            Divider()
+            Button(L("重命名", "Rename")) { onStartRename() }
+            Button(L("删除", "Delete"), role: .destructive) { doc.removeUserLut(entry) }
+        }
+    }
+}
+
+private struct UserLutCompactRow: View {
+    @EnvironmentObject var doc: EditDocument
+    let entry: UserLutEntry
+    let renaming: Bool
+    let onStartRename: () -> Void
+    let onEndRename: () -> Void
+
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    private func commitRename() {
+        let next = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        onEndRename()
+        if !next.isEmpty && next != entry.name {
+            doc.renameUserLut(entry, to: next)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "cube")
+                .font(.system(size: 11.5))
+                .frame(width: 18)
+                .foregroundStyle(Ink.text3)
+            if renaming {
+                TextField("", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Ink.text)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Ink.wash)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Ink.lineStrong, lineWidth: 0.5))
+                    .focused($focused)
+                    .onSubmit { commitRename() }
+                    .onExitCommand { onEndRename() }
+                    .onChange(of: focused) { _, isFocused in
+                        if !isFocused && renaming { commitRename() }
+                    }
+                    .onAppear {
+                        draft = entry.name
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { focused = true }
+                    }
+            } else {
+                Text(entry.name)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Ink.text2)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Text("\(entry.size)³")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(Ink.text3)
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button(L("重命名", "Rename")) { onStartRename() }
+            Button(L("删除", "Delete"), role: .destructive) { doc.removeUserLut(entry) }
+        }
     }
 }
 

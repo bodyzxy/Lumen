@@ -56,6 +56,7 @@ struct ContentView: View {
                 Button(L("保存当前为预设…", "Save as Preset…")) { doc.savePreset() }
                 Button(L("载入预设…", "Load Preset…")) { doc.loadPreset() }
                 Divider()
+                Button(L("导入胶片 LUT (.cube)…", "Import Film LUT (.cube)…")) { doc.presentImportLutsPanel() }
                 Button(L("导出 LUT（.cube）…", "Export LUT (.cube)…")) { doc.exportLUT() }
                 Divider()
                 Picker(L("语言", "Language"), selection: $lang.language) {

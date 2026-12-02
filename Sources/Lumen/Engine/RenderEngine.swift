@@ -103,6 +103,12 @@ final class RenderEngine {
         return data
     }
 
+    func invalidateLUTCache(for path: String) {
+        lock.lock()
+        lutCache.removeAll { $0.0.lutPaths.contains(path) }
+        lock.unlock()
+    }
+
     private func applyLUT(_ img: CIImage, _ inputs: LUTInputs, luts: [String: CubeLUT]) -> CIImage {
         if inputs.isIdentity { return img }
         let data = lutData(for: inputs, luts: luts)

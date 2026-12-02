@@ -164,7 +164,10 @@ struct CanvasView: View {
         .animation(.easeOut(duration: 0.2), value: doc.isExporting)
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty else { return false }
-            doc.open(urls: urls)
+            let cubes = urls.filter { $0.pathExtension.lowercased() == "cube" }
+            let others = urls.filter { $0.pathExtension.lowercased() != "cube" }
+            if !others.isEmpty { doc.open(urls: others) }
+            if !cubes.isEmpty { doc.importLuts(urls: cubes) }
             return true
         } isTargeted: { h in
             withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dropHover = h }

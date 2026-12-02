@@ -312,7 +312,7 @@ final class IPCServer {
             }
 
             if kind == .lut, let path = layer.params.lut.path {
-                try? doc.loadLUTFile(for: layer.id, url: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+                try? doc.loadLUTFile(for: layer.id, path: path)
             }
             doc.showToast("AI · \(L("添加图层", "Added")) 「\(layer.name)」")
             let latest = doc.state.layers.first(where: { $0.id == layer.id }) ?? layer
@@ -343,7 +343,7 @@ final class IPCServer {
                 doc.state.layers[idx] = layer
             }
             if layer.kind == .lut, let path = layer.params.lut.path {
-                try? doc.loadLUTFile(for: lid, url: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+                try? doc.loadLUTFile(for: lid, path: path)
             }
             doc.showToast("AI · \(L("更新图层", "Updated")) 「\(layer.name)」")
             done(.success(["layer": Self.toDict(doc.state.layers[idx]) ?? [:]]))
@@ -423,11 +423,44 @@ final class IPCServer {
             }
             done(.success(["ok": true, "layers_count": doc.state.layers.count]))
 
+        case "list_luts":
+            let list = LutLibrary.shared.refresh()
+            let items: [[String: Any]] = list.map { e in
+                [
+                    "id": e.id,
+                    "name": e.name,
+                    "size": e.size,
+                    "file_name": e.fileName,
+                    "path": userLutPath(e.id)
+                ]
+            }
+            done(.success(["luts": items]))
+
         case "apply_preset":
             guard doc.hasImage else {
                 done(.failure(IPCError(code: -32003, message: "No photo open"))); return
             }
-            if let key = params["preset_key"] as? String,
+            if params["lut_id"] is String || params["lut_name"] is String {
+                let list = LutLibrary.shared.ensureLoaded()
+                let entry: UserLutEntry?
+                if let lid = params["lut_id"] as? String {
+                    entry = list.first(where: { $0.id == lid })
+                } else if let lname = params["lut_name"] as? String {
+                    entry = list.first(where: { $0.name.lowercased() == lname.lowercased() })
+                } else {
+                    entry = nil
+                }
+                guard let found = entry else {
+                    done(.failure(IPCError(code: -32004, message: "Film LUT not found in library"))); return
+                }
+                let mode: UserLutApplyMode = (params["reset_all"] as? Bool) == true ? .resetAll : .layer
+                doc.applyUserLut(found, mode: mode)
+                done(.success([
+                    "lut_id": found.id,
+                    "name": found.name,
+                    "state": Self.toDict(doc.state) ?? [:]
+                ]))
+            } else if let key = params["preset_key"] as? String,
                let preset = BuiltInPreset.all.first(where: { $0.key == key }) {
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.84)) {
                     doc.applyBuiltInPreset(preset)
@@ -444,7 +477,7 @@ final class IPCServer {
                 doc.showToast("AI · \(L("已套用预设", "Preset applied"))")
                 done(.success(["preset_path": url.path, "state": Self.toDict(doc.state) ?? [:]]))
             } else {
-                done(.failure(IPCError(code: -32602, message: "Specify 'preset_key' or 'preset_path'")))
+                done(.failure(IPCError(code: -32602, message: "Specify 'preset_key', 'preset_path', 'lut_id', or 'lut_name'")))
             }
 
         case "sync_adjustments":

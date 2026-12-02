@@ -635,6 +635,11 @@ extension HelpTexts {
             title: "Recalculate",
             what: "Equalize is measured from the image at the moment the layer was added. If you've changed the adjustments below it since, click here to measure again.")
 
+        d["filmLuts"] = HelpEntry(
+            title: "Film LUT Library",
+            what: "Import your own 3D .cube film looks (such as Fuji Classic Neg, Provia, or Kodak Portra 400), preview live thumbnails on the active photo, and apply in one click.",
+            tip: "Clicking applies or swaps a film LUT layer while keeping your Basic exposure, white balance, and crop. Right-click to rename, delete, or reset everything before applying. Works with standard sRGB / Rec.709 3D .cube LUTs.")
+
         return d
     }()
 }

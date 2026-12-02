@@ -655,6 +655,11 @@ enum HelpTexts {
             title: "重新计算",
             what: "均化是按添加图层那一刻的画面统计的。如果你之后改了下面的调整，点这里按现在的画面重新统计一次。")
 
+        d["filmLuts"] = HelpEntry(
+            title: "胶片 LUT 库",
+            what: "导入你自己的 3D .cube 胶片预设（如富士 Classic Neg、Provia、柯达 Portra 400），用当前照片实时生成预览缩略图并一键套用。",
+            tip: "点击套用时默认只添加/替换胶片 LUT 图层，保留你的曝光、白平衡和裁剪设置；右键可重命名、删除或重置全部参数再套用。支持标准 sRGB / Rec.709 3D .cube 文件。")
+
         return d
     }()
 }

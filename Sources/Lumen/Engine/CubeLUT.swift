@@ -2,43 +2,78 @@ import Foundation
 
 /// .cube 格式的 3D LUT（读取外部 LUT、导出自己的调色）
 struct CubeLUT {
+    var title: String? = nil
     let size: Int
     /// RGB 三个一组，红色变化最快，其次绿色，最后蓝色
     let data: [Float]
     var domainMin: (Double, Double, Double) = (0, 0, 0)
     var domainMax: (Double, Double, Double) = (1, 1, 1)
 
-    enum ParseError: Error { case noSize, badData }
+    enum ParseError: Error { case noSize, badData, unsupported1D, badDomain }
 
     static func load(url: URL) throws -> CubeLUT {
-        let text = try String(contentsOf: url, encoding: .utf8)
+        let data = try Data(contentsOf: url)
+        let text = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .isoLatin1)
+            ?? ""
+        return try parse(text: text)
+    }
+
+    static func parse(text: String) throws -> CubeLUT {
+        var title: String?
         var size = 0
+        var has1D = false
         var values: [Float] = []
         var dMin = (0.0, 0.0, 0.0), dMax = (1.0, 1.0, 1.0)
 
-        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        func finite(_ s: Substring, fallback: Double) -> Double {
+            guard let v = Double(s), v.isFinite else { return fallback }
+            return v
+        }
+
+        let clean = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        for rawLine in clean.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
             guard let first = parts.first else { continue }
-            if first == "LUT_3D_SIZE", parts.count > 1 {
+            if first == "TITLE" {
+                var rest = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if rest.hasPrefix("\"") && rest.hasSuffix("\"") && rest.count >= 2 {
+                    rest = String(rest.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                }
+                if !rest.isEmpty { title = rest }
+            } else if first == "LUT_1D_SIZE" {
+                has1D = true
+            } else if first == "LUT_3D_SIZE", parts.count > 1 {
                 size = Int(parts[1]) ?? 0
-                values.reserveCapacity(size * size * size * 3)
+                if size >= 2 && size <= 128 {
+                    values.reserveCapacity(size * size * size * 3)
+                }
             } else if first == "DOMAIN_MIN", parts.count > 3 {
-                dMin = (Double(parts[1]) ?? 0, Double(parts[2]) ?? 0, Double(parts[3]) ?? 0)
+                dMin = (finite(parts[1], fallback: 0), finite(parts[2], fallback: 0), finite(parts[3], fallback: 0))
             } else if first == "DOMAIN_MAX", parts.count > 3 {
-                dMax = (Double(parts[1]) ?? 1, Double(parts[2]) ?? 1, Double(parts[3]) ?? 1)
-            } else if let v0 = Float(first), parts.count >= 3,
-                      let v1 = Float(parts[1]), let v2 = Float(parts[2]) {
+                dMax = (finite(parts[1], fallback: 1), finite(parts[2], fallback: 1), finite(parts[3], fallback: 1))
+            } else if parts.count >= 3,
+                      let ch = first.first, ch.isNumber || ch == "-" || ch == "+" || ch == ".",
+                      let v0 = Float(first), v0.isFinite,
+                      let v1 = Float(parts[1]), v1.isFinite,
+                      let v2 = Float(parts[2]), v2.isFinite {
                 values.append(v0); values.append(v1); values.append(v2)
             }
         }
-        guard size >= 2 else { throw ParseError.noSize }
-        guard values.count >= size * size * size * 3 else { throw ParseError.badData }
-        var lut = CubeLUT(size: size, data: Array(values.prefix(size * size * size * 3)))
-        lut.domainMin = dMin
-        lut.domainMax = dMax
-        return lut
+        if has1D && size < 2 { throw ParseError.unsupported1D }
+        guard size >= 2 && size <= 128 else { throw ParseError.noSize }
+        guard dMax.0 > dMin.0 && dMax.1 > dMin.1 && dMax.2 > dMin.2 else { throw ParseError.badDomain }
+        let expected = size * size * size * 3
+        guard values.count >= expected else { throw ParseError.badData }
+        return CubeLUT(
+            title: title,
+            size: size,
+            data: Array(values.prefix(expected)),
+            domainMin: dMin,
+            domainMax: dMax
+        )
     }
 
     /// 三线性插值取样

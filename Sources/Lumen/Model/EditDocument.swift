@@ -41,6 +41,7 @@ final class PhotoSession {
     var historyIndex = 0
     var selectedLayerID: UUID?
     var presetThumbs: [String: CGImage] = [:]
+    var thumbGen = 0
 
     init(url: URL, full: CIImage, preview: CIImage, thumbSource: CIImage, original: CGImage?) {
         self.url = url
@@ -83,6 +84,11 @@ func adjustmentSummary(_ s: EditState) -> String {
     if !s.layers.isEmpty { parts.append(L("\(s.layers.count) 个调整图层", "\(s.layers.count) adjustment layer\(s.layers.count == 1 ? "" : "s")")) }
     if s.basic != BasicSettings() { parts.append(L("基础调整", "Basic")) }
     return parts.isEmpty ? L("无调整", "No adjustments") : parts.joined(separator: " · ")
+}
+
+enum UserLutApplyMode {
+    case layer
+    case resetAll
 }
 
 /// 整个 App 的核心状态：多张照片、当前照片的调整、撤销历史、渲染调度、缩放
@@ -146,8 +152,14 @@ final class EditDocument: ObservableObject {
     @Published var eyedropper: Eyedropper?
 
     var lutCache: [String: CubeLUT] = [:]
+    private var lutLastUsed: [String: Int] = [:]
+    private var lutUseSeq = 0
 
     let engine = RenderEngine()
+
+    init() {
+        _ = LutLibrary.shared.ensureLoaded()
+    }
     private let renderQueue = DispatchQueue(label: "lumen.render", qos: .userInitiated)
     private let ioQueue = DispatchQueue(label: "lumen.io", qos: .userInitiated)
     private let detailQueue = DispatchQueue(label: "lumen.detail", qos: .userInitiated)
@@ -278,9 +290,10 @@ final class EditDocument: ObservableObject {
             historyIndex = s.historyIndex
             selectedLayerID = s.selectedLayerID
         }
+        ensureLUTsLoaded(s.state)
         updateUndoFlags(pending: false)
         scheduleRender()
-        if s.presetThumbs.isEmpty { renderPresetThumbnails(for: s) }
+        renderPresetThumbnails(for: s)
     }
 
     func closeSession(_ id: UUID) {
@@ -337,18 +350,76 @@ final class EditDocument: ObservableObject {
         }
     }
 
+    private func activeLutPaths() -> Set<String> {
+        var keep = Set<String>()
+        for l in state.layers where l.kind == .lut {
+            if let p = l.params.lut.path { keep.insert(p) }
+        }
+        for s in sessions {
+            for l in s.state.layers where l.kind == .lut {
+                if let p = l.params.lut.path { keep.insert(p) }
+            }
+        }
+        return keep
+    }
+
+    private func trimLUTCache(maxCached: Int = 24) {
+        guard lutCache.count > maxCached else { return }
+        let keep = activeLutPaths()
+        let evictable = lutCache.keys
+            .filter { !keep.contains($0) }
+            .sorted { (lutLastUsed[$0] ?? 0) < (lutLastUsed[$1] ?? 0) }
+        let needDrop = lutCache.count - maxCached
+        for key in evictable.prefix(needDrop) {
+            lutCache.removeValue(forKey: key)
+            lutLastUsed.removeValue(forKey: key)
+            engine.invalidateLUTCache(for: key)
+        }
+    }
+
     private func renderPresetThumbnails(for s: PhotoSession) {
-        ioQueue.async { [weak self] in
+        s.thumbGen += 1
+        let gen = s.thumbGen
+        let presets = BuiltInPreset.all
+        let existingKeys = Set(s.presetThumbs.keys)
+        let entries = LutLibrary.shared.ensureLoaded()
+        let cachedLuts = lutCache
+
+        ioQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self = self else { return }
-            for preset in BuiltInPreset.all {
+            for preset in presets where !existingKeys.contains(preset.key) {
                 let out = self.engine.process(s.thumbSource, state: preset.state, luts: [:])
                 guard let cg = self.engine.renderCG(out) else { continue }
                 DispatchQueue.main.async {
+                    guard s.thumbGen == gen, self.sessions.contains(where: { $0.id == s.id }) else { return }
                     s.presetThumbs[preset.key] = cg
                     if self.activeID == s.id {
-                        withAnimation(.easeOut(duration: 0.5)) { self.presetThumbnails[preset.key] = cg }
+                        withAnimation(.easeOut(duration: 0.45)) { self.presetThumbnails[preset.key] = cg }
                     }
                 }
+            }
+
+            for entry in entries {
+                let key = userLutPath(entry.id)
+                if existingKeys.contains(key) { continue }
+                guard let cube = cachedLuts[key] ?? (try? LutLibrary.shared.loadCube(id: entry.id)) else { continue }
+                var st = EditState()
+                var layer = AdjustmentLayer(kind: .lut)
+                layer.params.lut = LUTParams(path: key, displayName: entry.name, intensity: 100)
+                st.layers = [layer]
+                let out = self.engine.process(s.thumbSource, state: st, luts: [key: cube])
+                guard let cg = self.engine.renderCG(out) else { continue }
+                DispatchQueue.main.async {
+                    guard s.thumbGen == gen, self.sessions.contains(where: { $0.id == s.id }) else { return }
+                    s.presetThumbs[key] = cg
+                    if self.activeID == s.id {
+                        withAnimation(.easeOut(duration: 0.45)) { self.presetThumbnails[key] = cg }
+                    }
+                }
+            }
+
+            DispatchQueue.main.async {
+                self.trimLUTCache()
             }
         }
     }
@@ -621,6 +692,7 @@ final class EditDocument: ObservableObject {
 
     private func applyHistory() {
         applyingHistory = true
+        ensureLUTsLoaded(history[historyIndex])
         state = history[historyIndex]
         applyingHistory = false
         if let id = selectedLayerID, !state.layers.contains(where: { $0.id == id }) {
@@ -820,7 +892,13 @@ final class EditDocument: ObservableObject {
         }
     }
 
-    // MARK: - LUT 文件
+    // MARK: - LUT 文件与胶片 LUT 库
+
+    private func recordLUT(_ path: String, _ lut: CubeLUT) {
+        lutCache[path] = lut
+        lutUseSeq += 1
+        lutLastUsed[path] = lutUseSeq
+    }
 
     func chooseLUT(for id: UUID) {
         let panel = NSOpenPanel()
@@ -831,22 +909,201 @@ final class EditDocument: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let lut = try CubeLUT.load(url: url)
-            lutCache[url.path] = lut
+            recordLUT(url.path, lut)
             guard let idx = state.layers.firstIndex(where: { $0.id == id }) else { return }
             state.layers[idx].params.lut.path = url.path
             state.layers[idx].params.lut.displayName = url.deletingPathExtension().lastPathComponent
             state.layers[idx].name = url.deletingPathExtension().lastPathComponent
+        } catch CubeLUT.ParseError.unsupported1D {
+            showToast(L("暂不支持 1D .cube LUT，请选择 3D .cube 文件", "1D .cube LUTs are not supported yet — please choose a 3D .cube file"))
         } catch {
             showToast(L("这个 LUT 文件读不了，请确认是 3D .cube 格式", "Couldn't read this LUT. Make sure it's a 3D .cube file"))
         }
     }
 
+    func selectLibraryLUT(for layerID: UUID, entry: UserLutEntry) {
+        let path = userLutPath(entry.id)
+        do {
+            try ensureLUTPathLoaded(path)
+            guard let idx = state.layers.firstIndex(where: { $0.id == layerID }) else { return }
+            state.layers[idx].name = entry.name
+            state.layers[idx].params.lut.path = path
+            state.layers[idx].params.lut.displayName = entry.name
+        } catch {
+            showToast(L("这个 LUT 文件读不了", "Couldn't read this LUT file"))
+        }
+    }
+
+    func presentImportLutsPanel() {
+        let panel = NSOpenPanel()
+        if let cube = UTType(filenameExtension: "cube") {
+            panel.allowedContentTypes = [cube]
+        }
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.message = L("导入 .cube 胶片 LUT（可多选）", "Import .cube film LUTs (you can select several)")
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        importLuts(urls: panel.urls)
+    }
+
+    func importLuts(urls: [URL], completion: (([UserLutEntry]) -> Void)? = nil) {
+        guard !urls.isEmpty else { completion?([]); return }
+        ioQueue.async { [weak self] in
+            let res = LutLibrary.shared.importFiles(urls: urls)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                for (path, cube) in res.cubes {
+                    self.recordLUT(path, cube)
+                }
+                if let s = self.active {
+                    self.renderPresetThumbnails(for: s)
+                }
+                if res.imported.count == 1 && res.failed.isEmpty && self.hasImage {
+                    self.applyUserLut(res.imported[0])
+                    completion?(res.imported)
+                    return
+                }
+                if !res.imported.isEmpty && res.failed.isEmpty {
+                    let n = res.imported.count
+                    self.showToast(L("已导入 \(n) 个胶片 LUT", "Imported \(n) film LUT\(n == 1 ? "" : "s")"))
+                } else if !res.imported.isEmpty && !res.failed.isEmpty {
+                    self.showToast(L("已导入 \(res.imported.count) 个，\(res.failed.count) 个失败（需 3D .cube）",
+                                     "Imported \(res.imported.count), \(res.failed.count) failed (3D .cube required)"))
+                } else if !res.failed.isEmpty {
+                    let has1D = res.failed.contains { $0.reason == "unsupported1D" }
+                    self.showToast(has1D
+                        ? L("暂不支持 1D .cube，请导入 3D .cube 文件", "1D .cube is not supported yet — please import 3D .cube files")
+                        : L("所选 .cube 文件无法解析，请确认是有效的 3D LUT", "Couldn't parse the selected .cube file(s)"))
+                }
+                completion?(res.imported)
+            }
+        }
+    }
+
+    func applyUserLut(_ entry: UserLutEntry, mode: UserLutApplyMode = .layer) {
+        guard hasImage else { return }
+        let path = userLutPath(entry.id)
+        do {
+            try ensureLUTPathLoaded(path)
+        } catch {
+            showToast(L("找不到这个胶片 LUT 文件", "Couldn't load this film LUT file"))
+            return
+        }
+
+        if mode == .resetAll {
+            var next = EditState()
+            next.crop = state.crop
+            var layer = AdjustmentLayer(kind: .lut)
+            layer.name = entry.name
+            layer.params.lut = LUTParams(path: path, displayName: entry.name, intensity: 100)
+            next.layers = [layer]
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.84)) {
+                state = next
+                selectedLayerID = layer.id
+            }
+        } else {
+            let targetIdx: Int?
+            if let sel = selectedLayer, sel.kind == .lut,
+               let idx = state.layers.firstIndex(where: { $0.id == sel.id }) {
+                targetIdx = idx
+            } else {
+                targetIdx = state.layers.lastIndex(where: {
+                    $0.kind == .lut && ($0.params.lut.path?.hasPrefix(userLutPrefix) ?? false)
+                })
+            }
+
+            if let idx = targetIdx {
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+                    selectedLayerID = state.layers[idx].id
+                    state.layers[idx].name = entry.name
+                    state.layers[idx].visible = true
+                    state.layers[idx].params.lut.path = path
+                    state.layers[idx].params.lut.displayName = entry.name
+                }
+            } else {
+                var layer = AdjustmentLayer(kind: .lut)
+                layer.name = entry.name
+                layer.params.lut = LUTParams(path: path, displayName: entry.name, intensity: 100)
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                    state.layers.append(layer)
+                    selectedLayerID = layer.id
+                }
+            }
+        }
+        sweepToken += 1
+        showToast(L("已套用「\(entry.name)」", "Applied “\(entry.name)”"))
+    }
+
+    var activeUserLutId: String? {
+        if let sel = selectedLayer, sel.kind == .lut, sel.visible,
+           let id = userLutIdFromPath(sel.params.lut.path) {
+            return id
+        }
+        let film = state.layers.last(where: {
+            $0.kind == .lut && $0.visible && ($0.params.lut.path?.hasPrefix(userLutPrefix) ?? false)
+        })
+        return userLutIdFromPath(film?.params.lut.path)
+    }
+
+    func renameUserLut(_ entry: UserLutEntry, to name: String) {
+        guard let updated = LutLibrary.shared.rename(id: entry.id, name: name) else { return }
+        let path = userLutPath(entry.id)
+        for i in state.layers.indices where state.layers[i].kind == .lut && state.layers[i].params.lut.path == path {
+            state.layers[i].name = updated.name
+            state.layers[i].params.lut.displayName = updated.name
+        }
+        for s in sessions {
+            for i in s.state.layers.indices where s.state.layers[i].kind == .lut && s.state.layers[i].params.lut.path == path {
+                s.state.layers[i].name = updated.name
+                s.state.layers[i].params.lut.displayName = updated.name
+            }
+        }
+    }
+
+    func removeUserLut(_ entry: UserLutEntry) {
+        let key = userLutPath(entry.id)
+        LutLibrary.shared.remove(id: entry.id)
+        for s in sessions {
+            s.presetThumbs.removeValue(forKey: key)
+            if activeID == s.id {
+                presetThumbnails.removeValue(forKey: key)
+            }
+        }
+        if !activeLutPaths().contains(key) {
+            lutCache.removeValue(forKey: key)
+            lutLastUsed.removeValue(forKey: key)
+            engine.invalidateLUTCache(for: key)
+        }
+        showToast(L("已移除「\(entry.name)」", "Removed “\(entry.name)”"))
+    }
+
+    func refreshLutLibrary() {
+        _ = LutLibrary.shared.refresh()
+        if let s = active {
+            renderPresetThumbnails(for: s)
+        }
+    }
+
+    func ensureLUTPathLoaded(_ path: String?) throws {
+        guard let path = path, !path.isEmpty else { return }
+        if lutCache[path] != nil {
+            lutUseSeq += 1
+            lutLastUsed[path] = lutUseSeq
+            return
+        }
+        if let libId = userLutIdFromPath(path) {
+            let cube = try LutLibrary.shared.loadCube(id: libId)
+            recordLUT(path, cube)
+            return
+        }
+        let expanded = (path as NSString).expandingTildeInPath
+        let cube = try CubeLUT.load(url: URL(fileURLWithPath: expanded))
+        recordLUT(path, cube)
+    }
+
     private func ensureLUTsLoaded(_ s: EditState) {
         for layer in s.layers where layer.kind == .lut {
-            if let path = layer.params.lut.path, lutCache[path] == nil,
-               let lut = try? CubeLUT.load(url: URL(fileURLWithPath: path)) {
-                lutCache[path] = lut
-            }
+            try? ensureLUTPathLoaded(layer.params.lut.path)
         }
     }
 
@@ -902,6 +1159,7 @@ final class EditDocument: ObservableObject {
 
         isExporting = true
         showExportSheet = false
+        ensureLUTsLoaded(state)
         let snapshot = state
         let luts = lutCache
         let full = s.full
@@ -953,6 +1211,7 @@ final class EditDocument: ObservableObject {
             return
         }
         isExporting = true
+        for s in sessions { ensureLUTsLoaded(s.state) }
         let luts = lutCache
         let total = items.count
         renderQueue.async { [weak self] in
@@ -1003,6 +1262,7 @@ final class EditDocument: ObservableObject {
         panel.nameFieldStringValue = "\(fileName)-Lumen.cube"
         panel.message = L("LUT 只包含颜色和明暗，不包含清晰度、锐化、暗角、颗粒、阴影/高光、HDR 等局部效果", "The LUT contains color and tone only — not clarity, sharpening, vignette, grain, shadows/highlights, HDR or other local effects")
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        ensureLUTsLoaded(state)
         let snapshot = state
         let luts = lutCache
         ioQueue.async { [weak self] in
@@ -1066,9 +1326,19 @@ final class EditDocument: ObservableObject {
         }
     }
 
-    func loadLUTFile(for id: UUID, url: URL) throws {
+    func loadLUTFile(for id: UUID, path: String) throws {
+        if let libId = userLutIdFromPath(path) {
+            try ensureLUTPathLoaded(path)
+            let name = LutLibrary.shared.find(id: libId)?.name ?? "LUT"
+            guard let idx = state.layers.firstIndex(where: { $0.id == id }) else { return }
+            state.layers[idx].params.lut.path = path
+            state.layers[idx].params.lut.displayName = name
+            state.layers[idx].name = name
+            return
+        }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let lut = try CubeLUT.load(url: url)
-        lutCache[url.path] = lut
+        recordLUT(url.path, lut)
         guard let idx = state.layers.firstIndex(where: { $0.id == id }) else { return }
         state.layers[idx].params.lut.path = url.path
         state.layers[idx].params.lut.displayName = url.deletingPathExtension().lastPathComponent
@@ -1141,6 +1411,7 @@ final class EditDocument: ObservableObject {
             return
         }
         isExporting = true
+        ensureLUTsLoaded(state)
         let snapshot = state
         let luts = lutCache
         let full = s.full
@@ -1168,6 +1439,7 @@ final class EditDocument: ObservableObject {
     }
 
     func exportLUTToURL(_ url: URL, size: Int = 33, completion: @escaping (Result<URL, Error>) -> Void) {
+        ensureLUTsLoaded(state)
         let snapshot = state
         let luts = lutCache
         ioQueue.async { [weak self] in

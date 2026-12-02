@@ -117,6 +117,7 @@ struct LumenCommands: Commands {
             Button(L("导出照片…", "Export Photo…")) { doc.showExportSheet = true }
                 .keyboardShortcut("e")
                 .disabled(doc.previewImage == nil)
+            Button(L("导入胶片 LUT (.cube)…", "Import Film LUT (.cube)…")) { doc.presentImportLutsPanel() }
             Button(L("导出 LUT…", "Export LUT…")) { doc.exportLUT() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             Divider()

@@ -149,12 +149,18 @@ struct ExportSheet: View {
                 .padding(.bottom, 16)
             }
 
-            Toggle(isOn: $includeExifFrame) {
-                Text(L("EXIF 白边水印（相机型号 · 光圈 · 快门 · ISO）", "EXIF Gallery Frame (Camera · Aperture · Shutter · ISO)"))
+            Toggle(isOn: Binding(
+                get: { format != .tiff && includeExifFrame },
+                set: { includeExifFrame = $0 }
+            )) {
+                Text(L("EXIF 白边水印（相机型号 · 光圈 · 快门 · ISO）", "EXIF Gallery Frame (Camera · Aperture · Shutter · ISO)")
+                     + (format == .tiff ? L(" · 16 位 TIFF 不支持", " · N/A for 16-bit TIFF") : ""))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(Ink.text2)
+                    .foregroundStyle(format == .tiff ? Ink.text3 : Ink.text2)
             }
             .toggleStyle(.checkbox)
+            .disabled(format == .tiff)
+            .opacity(format == .tiff ? 0.6 : 1)
             .padding(.horizontal, 22)
             .padding(.bottom, 14)
 
@@ -166,10 +172,11 @@ struct ExportSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(batchAll ? L("选择文件夹并批量导出", "Choose Folder & Batch Export") : L("选择位置并导出", "Choose Location & Export")) {
+                    let exifFrame = includeExifFrame && format != .tiff
                     if batchAll && doc.filmstrip.count > 1 {
-                        doc.exportAll(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1, includeExifFrame: includeExifFrame)
+                        doc.exportAll(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1, includeExifFrame: exifFrame)
                     } else {
-                        doc.export(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1, includeExifFrame: includeExifFrame)
+                        doc.export(format: format, quality: quality / 100, maxSide: sizes[sizeOption].1, includeExifFrame: exifFrame)
                     }
                 }
                 .buttonStyle(GlassButtonStyle(prominent: true))

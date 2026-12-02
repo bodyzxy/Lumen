@@ -871,29 +871,214 @@ final class RenderEngine {
     }
 
     static func readExif(from url: URL) -> ExifInfo {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
-            return ExifInfo()
-        }
-        let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
-        let model = (tiff?[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let lens = (exif?[kCGImagePropertyExifLensModel] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var make = ""
+        var model = ""
+        var lens = ""
+        var focal = 0.0
+        var fnum = 0.0
+        var exp = 0.0
+        var iso = 0
 
-        var parts: [String] = []
-        if let fl = exif?[kCGImagePropertyExifFocalLength] as? Double, fl > 0 {
-            parts.append("\(Int(fl.rounded()))mm")
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            let exifAux = props[kCGImagePropertyExifAuxDictionary] as? [CFString: Any]
+
+            make = (tiff?[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            model = (tiff?[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            lens = ((exif?[kCGImagePropertyExifLensModel] as? String)
+                ?? (exifAux?[kCGImagePropertyExifAuxLensModel] as? String)
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let fl = (exif?[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue, fl > 0 { focal = fl }
+            if let fn = (exif?[kCGImagePropertyExifFNumber] as? NSNumber)?.doubleValue, fn > 0 { fnum = fn }
+            if let ex = (exif?[kCGImagePropertyExifExposureTime] as? NSNumber)?.doubleValue, ex > 0 { exp = ex }
+
+            if let isos = exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber], let first = isos.first, first.intValue > 0 {
+                iso = first.intValue
+            } else if let single = exif?[kCGImagePropertyExifISOSpeedRatings] as? NSNumber, single.intValue > 0 {
+                iso = single.intValue
+            } else if let speed = exif?[kCGImagePropertyExifISOSpeed] as? NSNumber, speed.intValue > 0 {
+                iso = speed.intValue
+            }
         }
-        if let fnum = exif?[kCGImagePropertyExifFNumber] as? Double, fnum > 0 {
+
+        if model.isEmpty || lens.isEmpty || focal <= 0 || fnum <= 0 || exp <= 0 || iso <= 0 {
+            parseRawExifFallback(url: url, make: &make, model: &model, lens: &lens,
+                                 focal: &focal, fnum: &fnum, exp: &exp, iso: &iso)
+        }
+
+        let camera = !model.isEmpty ? model : make
+        var parts: [String] = []
+        if focal > 0 {
+            parts.append("\(Int(focal.rounded()))mm")
+        }
+        if fnum > 0 {
             parts.append(String(format: "f/%.1f", fnum))
         }
-        if let exp = exif?[kCGImagePropertyExifExposureTime] as? Double, exp > 0 {
-            parts.append(exp >= 1 ? String(format: "%.1fs", exp) : "1/\(Int((1.0 / exp).rounded()))s")
+        if exp > 0 {
+            parts.append(exp >= 1 ? String(format: "%.1fs", exp) : "1/\(max(1, Int((1.0 / exp).rounded())))s")
         }
-        if let isos = exif?[kCGImagePropertyExifISOSpeedRatings] as? [Int], let iso = isos.first {
+        if iso > 0 {
             parts.append("ISO \(iso)")
         }
-        return ExifInfo(camera: model, lens: lens, details: parts.joined(separator: "  ·  "))
+        return ExifInfo(camera: camera, lens: lens, details: parts.joined(separator: "  ·  "))
+    }
+
+    /// 当 CGImageSource 未能完整提取 RAW（如 ARW/RAF/CR3 等）标签时，直接扫描 TIFF IFD0/ExifIFD 或内嵌块兜底
+    private static func parseRawExifFallback(
+        url: URL,
+        make: inout String,
+        model: inout String,
+        lens: inout String,
+        focal: inout Double,
+        fnum: inout Double,
+        exp: inout Double,
+        iso: inout Int
+    ) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 8 else { return }
+        data.withUnsafeBytes { rawBuf in
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+
+            @inline(__always)
+            func parseTiff(at base: Int) -> Bool {
+                let len = bytes.count - base
+                guard len >= 8 else { return false }
+                let b0 = bytes[base], b1 = bytes[base + 1], b2 = bytes[base + 2], b3 = bytes[base + 3]
+                let le: Bool
+                if b0 == 0x49 && b1 == 0x49 && (
+                    (b2 == 0x2A && b3 == 0x00) ||
+                    (b2 == 0x52 && b3 == 0x4F) || // IIRO (ORF)
+                    (b2 == 0x52 && b3 == 0x53) || // IIRS (ORF)
+                    (b2 == 0x55 && b3 == 0x00)    // IIU\0 (RW2)
+                ) {
+                    le = true
+                } else if b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A {
+                    le = false
+                } else {
+                    return false
+                }
+
+                func u16(_ off: Int) -> UInt16? {
+                    guard off >= 0, off + 2 <= len else { return nil }
+                    let p = base + off
+                    let a = UInt16(bytes[p]), b = UInt16(bytes[p + 1])
+                    return le ? (a | (b << 8)) : ((a << 8) | b)
+                }
+
+                func u32(_ off: Int) -> UInt32? {
+                    guard off >= 0, off + 4 <= len else { return nil }
+                    let p = base + off
+                    let a = UInt32(bytes[p]), b = UInt32(bytes[p + 1]),
+                        c = UInt32(bytes[p + 2]), d = UInt32(bytes[p + 3])
+                    return le ? (a | (b << 8) | (c << 16) | (d << 24))
+                              : ((a << 24) | (b << 16) | (c << 8) | d)
+                }
+
+                func ascii(_ off: Int, _ count: Int) -> String {
+                    guard off >= 0, off < len, count > 0 else { return "" }
+                    let end = min(len, off + min(count, 256))
+                    var chars: [UInt8] = []
+                    for i in off..<end {
+                        let ch = bytes[base + i]
+                        if ch == 0 { break }
+                        chars.append(ch)
+                    }
+                    return String(decoding: chars, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+
+                func rational(_ off: Int) -> Double {
+                    guard let num = u32(off), let den = u32(off + 4), den > 0 else { return 0 }
+                    return Double(num) / Double(den)
+                }
+
+                func readIFD(_ ifdOff: Int) -> Int? {
+                    guard let rawCount = u16(ifdOff) else { return nil }
+                    let count = min(256, Int(rawCount))
+                    var exifIfd: Int?
+                    for i in 0..<count {
+                        let e = ifdOff + 2 + i * 12
+                        guard e >= 0, e + 12 <= len,
+                              let tag = u16(e), let ty = u16(e + 2), let rawCnt = u32(e + 4) else { break }
+                        let cnt = Int(rawCnt)
+                        let valOff = e + 8
+                        let dataOff: Int
+                        if (ty == 2 && cnt > 4) || ty == 5 || ty == 10 {
+                            dataOff = Int(u32(valOff) ?? 0)
+                        } else {
+                            dataOff = valOff
+                        }
+                        switch tag {
+                        case 0x010F where ty == 2 && make.isEmpty:
+                            make = ascii(dataOff, cnt)
+                        case 0x0110 where ty == 2 && model.isEmpty:
+                            model = ascii(dataOff, cnt)
+                        case 0xA434 where ty == 2 && lens.isEmpty:
+                            lens = ascii(dataOff, cnt)
+                        case 0x8769:
+                            if let p = u32(valOff), p > 0 { exifIfd = Int(p) }
+                        case 0x920A where ty == 5 && focal <= 0:
+                            focal = rational(dataOff)
+                        case 0x829D where ty == 5 && fnum <= 0:
+                            fnum = rational(dataOff)
+                        case 0x829A where ty == 5 && exp <= 0:
+                            exp = rational(dataOff)
+                        case 0x8827 where iso <= 0:
+                            if ty == 3 {
+                                let off = cnt > 2 ? Int(u32(valOff) ?? 0) : valOff
+                                iso = Int(u16(off) ?? 0)
+                            } else if ty == 4 {
+                                let off = cnt > 1 ? Int(u32(valOff) ?? 0) : valOff
+                                iso = Int(u32(off) ?? 0)
+                            }
+                        case 0x8833 where iso <= 0 && ty == 4 && cnt == 1:
+                            iso = Int(u32(valOff) ?? 0)
+                        default:
+                            break
+                        }
+                    }
+                    return exifIfd
+                }
+
+                guard let ifd0Raw = u32(4) else { return false }
+                let ifd0 = Int(ifd0Raw)
+                guard ifd0 > 0, ifd0 < len else { return false }
+                if let exifOff = readIFD(ifd0), exifOff != ifd0, exifOff < len {
+                    _ = readIFD(exifOff)
+                }
+                return true
+            }
+
+            func findMarker(_ needle: [UInt8], limit: Int) -> Int? {
+                guard limit >= needle.count else { return nil }
+                let end = limit - needle.count
+                let first = needle[0]
+                for i in 0...end where bytes[i] == first {
+                    var match = true
+                    for j in 1..<needle.count where bytes[i + j] != needle[j] {
+                        match = false
+                        break
+                    }
+                    if match { return i }
+                }
+                return nil
+            }
+
+            if !parseTiff(at: 0) {
+                let scanLimit = min(bytes.count, 8 * 1024 * 1024)
+                if let pos = findMarker([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], limit: scanLimit) {
+                    _ = parseTiff(at: pos + 6)
+                } else {
+                    if let pos = findMarker([0x43, 0x4D, 0x54, 0x31], limit: scanLimit) {
+                        _ = parseTiff(at: pos + 4)
+                    }
+                    if let pos = findMarker([0x43, 0x4D, 0x54, 0x32], limit: scanLimit) {
+                        _ = parseTiff(at: pos + 4)
+                    }
+                }
+            }
+        }
     }
 
     func addExifFrame(to cg: CGImage, exif: ExifInfo) -> CGImage? {
@@ -935,7 +1120,7 @@ final class RenderEngine {
 
     func export(_ img: CIImage, to url: URL, format: ExportFormat, quality: Double, exif: ExifInfo? = nil, includeExifFrame: Bool = false) throws {
         var outImg = img
-        if includeExifFrame, let exif = exif, let cg = renderCG(img), let framed = addExifFrame(to: cg, exif: exif) {
+        if includeExifFrame && format != .tiff, let exif = exif, let cg = renderCG(img), let framed = addExifFrame(to: cg, exif: exif) {
             outImg = CIImage(cgImage: framed)
         }
         let q = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)

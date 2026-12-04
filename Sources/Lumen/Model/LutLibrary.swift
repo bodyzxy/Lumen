@@ -111,7 +111,7 @@ final class LutLibrary: ObservableObject {
         var title: String?
         var size = 0
         var count = 0
-        for raw in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for raw in text.split(whereSeparator: \.isNewline) {
             count += 1
             if count > 64 { break }
             var line = raw.trimmingCharacters(in: .whitespaces)

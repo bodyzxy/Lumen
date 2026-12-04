@@ -32,7 +32,7 @@ struct CubeLUT {
         }
 
         let clean = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
-        for rawLine in clean.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for rawLine in clean.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
             let parts = line.split(whereSeparator: { $0.isWhitespace })

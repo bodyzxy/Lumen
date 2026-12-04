@@ -1,0 +1,82 @@
+name: Build & Package macOS
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App version (e.g. 1.0.1, leave empty to use tag or 1.0.0)'
+        required: false
+        default: ''
+
+jobs:
+  package:
+    name: Package Lumen (macOS arm64)
+    runs-on: macos-14
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain info
+        run: |
+          swift --version
+          xcodebuild -version || true
+
+      - name: Resolve version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [ -n "${INPUT_VERSION}" ]; then
+            VER="${INPUT_VERSION}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="1.0.0"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "Packaging version=${VER}, build=${GITHUB_RUN_NUMBER}"
+
+      - name: Build and create .pkg installer
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: bash package.sh
+
+      - name: Archive Lumen.app as .zip
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/Lumen.app "dist/Lumen-${VERSION}-arm64.zip"
+          ls -lh dist/
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-${{ steps.meta.outputs.version }}-macOS-arm64
+          path: |
+            dist/*.pkg
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.pkg
+            dist/*.zip
+          generate_release_notes: true

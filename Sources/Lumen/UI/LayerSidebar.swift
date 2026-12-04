@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct LayerSidebar: View {
     @EnvironmentObject var doc: EditDocument
@@ -392,12 +393,99 @@ private struct UserLutTile: View {
                     .onTapGesture { doc.applyUserLut(entry, mode: .layer) }
             }
         }
-        .contextMenu {
-            Button(L("套用（保留基础调整）", "Apply (Keep Basic)")) { doc.applyUserLut(entry, mode: .layer) }
-            Button(L("重置并套用", "Reset & Apply")) { doc.applyUserLut(entry, mode: .resetAll) }
-            Divider()
-            Button(L("重命名", "Rename")) { onStartRename() }
-            Button(L("删除", "Delete"), role: .destructive) { doc.removeUserLut(entry) }
+        .overlay {
+            TileContextMenu(
+                onApply: { doc.applyUserLut(entry, mode: .layer) },
+                onResetAndApply: { doc.applyUserLut(entry, mode: .resetAll) },
+                onRename: onStartRename,
+                onDelete: { doc.removeUserLut(entry) }
+            )
+        }
+    }
+}
+
+/// 在 List 同一行内的 LazyVGrid 中，SwiftUI 的 .contextMenu 会被 NSTableView 整行劫持为第一张卡片的菜单；
+/// 这里只拦截右键和 Ctrl+左键弹出独立 NSMenu，其它鼠标事件直接穿透给下方的 Button / TextField。
+private struct TileContextMenu: NSViewRepresentable {
+    let onApply: () -> Void
+    let onResetAndApply: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> RightClickMenuView {
+        let view = RightClickMenuView()
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ nsView: RightClickMenuView, context: Context) {
+        context.coordinator.onApply = onApply
+        context.coordinator.onResetAndApply = onResetAndApply
+        context.coordinator.onRename = onRename
+        context.coordinator.onDelete = onDelete
+        nsView.coordinator = context.coordinator
+    }
+
+    final class Coordinator: NSObject {
+        var onApply: () -> Void = {}
+        var onResetAndApply: () -> Void = {}
+        var onRename: () -> Void = {}
+        var onDelete: () -> Void = {}
+
+        @objc func apply() { onApply() }
+        @objc func resetAndApply() { onResetAndApply() }
+        @objc func rename() { onRename() }
+        @objc func delete() { onDelete() }
+
+        func buildMenu() -> NSMenu {
+            func item(_ title: String, _ action: Selector) -> NSMenuItem {
+                let m = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                m.target = self
+                return m
+            }
+            let menu = NSMenu()
+            menu.addItem(item(L("套用（保留基础调整）", "Apply (Keep Basic)"), #selector(apply)))
+            menu.addItem(item(L("重置并套用", "Reset & Apply"), #selector(resetAndApply)))
+            menu.addItem(.separator())
+            menu.addItem(item(L("重命名", "Rename"), #selector(rename)))
+            menu.addItem(item(L("删除", "Delete"), #selector(delete)))
+            return menu
+        }
+    }
+}
+
+private final class RightClickMenuView: NSView {
+    weak var coordinator: TileContextMenu.Coordinator?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent else { return nil }
+        let isContextClick = event.type == .rightMouseDown
+            || event.type == .rightMouseUp
+            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+        guard isContextClick else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        coordinator?.buildMenu()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = coordinator?.buildMenu() else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = coordinator?.buildMenu() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        } else {
+            super.mouseDown(with: event)
         }
     }
 }

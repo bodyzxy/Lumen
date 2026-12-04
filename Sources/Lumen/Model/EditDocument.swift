@@ -905,19 +905,14 @@ final class EditDocument: ObservableObject {
         if let cube = UTType(filenameExtension: "cube") {
             panel.allowedContentTypes = [cube]
         }
-        panel.message = L("选择一个 .cube 格式的 LUT 文件", "Choose a .cube LUT file")
+        panel.message = L("选择一个 .cube 格式的 LUT 文件（将同步加入胶片 LUT 库）",
+                          "Choose a .cube LUT file (also added to your Film LUT library)")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let lut = try CubeLUT.load(url: url)
-            recordLUT(url.path, lut)
-            guard let idx = state.layers.firstIndex(where: { $0.id == id }) else { return }
-            state.layers[idx].params.lut.path = url.path
-            state.layers[idx].params.lut.displayName = url.deletingPathExtension().lastPathComponent
-            state.layers[idx].name = url.deletingPathExtension().lastPathComponent
-        } catch CubeLUT.ParseError.unsupported1D {
-            showToast(L("暂不支持 1D .cube LUT，请选择 3D .cube 文件", "1D .cube LUTs are not supported yet — please choose a 3D .cube file"))
-        } catch {
-            showToast(L("这个 LUT 文件读不了，请确认是 3D .cube 格式", "Couldn't read this LUT. Make sure it's a 3D .cube file"))
+        importLuts(urls: [url], autoApply: false) { [weak self] imported in
+            guard let self = self, let entry = imported.first else { return }
+            self.selectLibraryLUT(for: id, entry: entry)
+            self.selectedLayerID = id
+            self.showToast(L("已载入「\(entry.name)」", "Loaded “\(entry.name)”"))
         }
     }
 
@@ -946,7 +941,7 @@ final class EditDocument: ObservableObject {
         importLuts(urls: panel.urls)
     }
 
-    func importLuts(urls: [URL], completion: (([UserLutEntry]) -> Void)? = nil) {
+    func importLuts(urls: [URL], autoApply: Bool = true, completion: (([UserLutEntry]) -> Void)? = nil) {
         guard !urls.isEmpty else { completion?([]); return }
         ioQueue.async { [weak self] in
             let res = LutLibrary.shared.importFiles(urls: urls)
@@ -958,12 +953,12 @@ final class EditDocument: ObservableObject {
                 if let s = self.active {
                     self.renderPresetThumbnails(for: s)
                 }
-                if res.imported.count == 1 && res.failed.isEmpty && self.hasImage {
+                if autoApply && res.imported.count == 1 && res.failed.isEmpty && self.hasImage {
                     self.applyUserLut(res.imported[0])
                     completion?(res.imported)
                     return
                 }
-                if !res.imported.isEmpty && res.failed.isEmpty {
+                if autoApply && !res.imported.isEmpty && res.failed.isEmpty {
                     let n = res.imported.count
                     self.showToast(L("已导入 \(n) 个胶片 LUT", "Imported \(n) film LUT\(n == 1 ? "" : "s")"))
                 } else if !res.imported.isEmpty && !res.failed.isEmpty {
@@ -1056,6 +1051,41 @@ final class EditDocument: ObservableObject {
             for i in s.state.layers.indices where s.state.layers[i].kind == .lut && s.state.layers[i].params.lut.path == path {
                 s.state.layers[i].name = updated.name
                 s.state.layers[i].params.lut.displayName = updated.name
+            }
+        }
+    }
+
+    func toggleUserLutFavorite(_ entry: UserLutEntry) {
+        LutLibrary.shared.toggleFavorite(id: entry.id)
+    }
+
+    func exportFavoriteLuts() {
+        let favorites = LutLibrary.shared.ensureLoaded().filter(\.isFavorite)
+        guard !favorites.isEmpty else {
+            showToast(L("还没有收藏的胶片 LUT，先点星标收藏吧", "No favorite film LUTs yet — star some first"))
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = L("导出到这里", "Export Here")
+        panel.message = L("选择文件夹，将批量导出 \(favorites.count) 个已收藏的 .cube LUT",
+                          "Choose a folder to export \(favorites.count) favorite .cube LUT\(favorites.count == 1 ? "" : "s")")
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        ioQueue.async { [weak self] in
+            let exported = LutLibrary.shared.exportFavorites(to: folder)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if exported.isEmpty {
+                    self.showToast(L("没有可导出的收藏 LUT 文件", "No favorite LUT files could be exported"))
+                } else {
+                    let n = exported.count
+                    self.showToast(L("已导出 \(n) 个收藏 LUT", "Exported \(n) favorite LUT\(n == 1 ? "" : "s")"))
+                    NSWorkspace.shared.open(folder)
+                }
             }
         }
     }

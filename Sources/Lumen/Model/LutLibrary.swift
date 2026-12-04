@@ -19,6 +19,30 @@ struct UserLutEntry: Codable, Identifiable, Equatable {
     let size: Int
     let fileName: String
     let createdAt: UInt64
+    var isFavorite: Bool
+
+    init(id: String, name: String, size: Int, fileName: String, createdAt: UInt64, isFavorite: Bool = false) {
+        self.id = id
+        self.name = name
+        self.size = size
+        self.fileName = fileName
+        self.createdAt = createdAt
+        self.isFavorite = isFavorite
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, size, fileName, createdAt, isFavorite
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        size = try c.decode(Int.self, forKey: .size)
+        fileName = try c.decode(String.self, forKey: .fileName)
+        createdAt = try c.decode(UInt64.self, forKey: .createdAt)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+    }
 }
 
 struct LutImportResult {
@@ -268,6 +292,60 @@ final class LutLibrary: ObservableObject {
         try? writeIndex(list, in: dir)
         publish(list)
         return updated
+    }
+
+    @discardableResult
+    func toggleFavorite(id: String) -> UserLutEntry? {
+        guard validateId(id) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let dir = try? lutsDir() else { return nil }
+        var list = readIndex(in: dir)
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return nil }
+        list[idx].isFavorite.toggle()
+        let updated = list[idx]
+        try? writeIndex(list, in: dir)
+        publish(list)
+        return updated
+    }
+
+    /// 批量导出所有已收藏的 LUT（按当前显示名称命名，自动处理重名冲突）
+    func exportFavorites(to destinationDir: URL) -> [URL] {
+        _ = ensureLoaded()
+        lock.lock()
+        let srcDir = try? lutsDir()
+        let favorites = (srcDir.map { readIndex(in: $0) } ?? entries).filter(\.isFavorite)
+        lock.unlock()
+
+        guard let dir = srcDir, !favorites.isEmpty else { return [] }
+        let fm = FileManager.default
+        var exported: [URL] = []
+
+        for entry in favorites {
+            let src = dir.appendingPathComponent("\(entry.id).cube")
+            guard fm.fileExists(atPath: src.path) else { continue }
+            let stem = Self.sanitizedFileStem(entry.name)
+            var dst = destinationDir.appendingPathComponent("\(stem).cube")
+            if fm.fileExists(atPath: dst.path) {
+                var suffix = 2
+                while fm.fileExists(atPath: destinationDir.appendingPathComponent("\(stem) (\(suffix)).cube").path) {
+                    suffix += 1
+                }
+                dst = destinationDir.appendingPathComponent("\(stem) (\(suffix)).cube")
+            }
+            if (try? fm.copyItem(at: src, to: dst)) != nil {
+                exported.append(dst)
+            }
+        }
+        return exported
+    }
+
+    private static func sanitizedFileStem(_ name: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\0")
+        let parts = name.components(separatedBy: invalid)
+        let cleaned = parts.joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return cleaned.isEmpty ? "LUT" : cleaned
     }
 
     func remove(id: String) {

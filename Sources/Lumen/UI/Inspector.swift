@@ -96,6 +96,17 @@ struct BasicInspector: View {
 struct LayerInspector: View {
     @EnvironmentObject var doc: EditDocument
     @Binding var layer: AdjustmentLayer
+    @AppStorage("lumen.inspector.showBasicUnderLayer") private var showBasicSection = true
+
+    private var subtitle: String {
+        guard layer.kind == .lut else { return layer.kind.english }
+        if let path = layer.params.lut.path, let lut = doc.lutCache[path] {
+            return "\(layer.kind.english) · \(lut.size)³"
+        }
+        return layer.params.lut.path == nil
+            ? "\(layer.kind.english) · \(L("未选择", "EMPTY"))"
+            : "\(layer.kind.english) · \(L("缺失", "MISSING"))"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -110,7 +121,7 @@ struct LayerInspector: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Ink.text)
                     HStack(spacing: 6) {
-                        Text(layer.kind.english).font(.micro).tracking(1.8).foregroundStyle(Ink.text3)
+                        Text(subtitle).font(.micro).tracking(1.8).foregroundStyle(Ink.text3)
                         HelpBadge(key: "layer.\(layer.kind.rawValue)")
                     }
                 }
@@ -124,6 +135,12 @@ struct LayerInspector: View {
                 .help(layer.visible ? L("隐藏图层", "Hide layer") : L("显示图层", "Show layer"))
 
                 Menu {
+                    if layer.kind == .lut {
+                        Button(L("导入并更换 LUT…", "Import & Replace LUT…")) {
+                            doc.chooseLUT(for: layer.id)
+                        }
+                        Divider()
+                    }
                     Button(L("重置参数", "Reset Settings")) {
                         withAnimation(.spring(response: 0.5, dampingFraction: 0.75)) { layer.resetParams() }
                     }
@@ -253,9 +270,16 @@ struct LayerInspector: View {
             Rectangle().fill(Ink.line).frame(height: 0.5)
 
             ScrollView(.vertical, showsIndicators: false) {
-                panel
-                    .opacity(layer.visible ? 1 : 0.45)
-                    .animation(.easeOut(duration: 0.2), value: layer.visible)
+                VStack(spacing: 0) {
+                    panel
+                        .opacity(layer.visible ? 1 : 0.45)
+                        .animation(.easeOut(duration: 0.2), value: layer.visible)
+
+                    if doc.hasImage {
+                        Rectangle().fill(Ink.line).frame(height: 0.5).padding(.top, 4)
+                        BasicInlineSection(basic: $doc.state.basic, expanded: $showBasicSection)
+                    }
+                }
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -295,5 +319,55 @@ struct SimpleNotePanel: View {
     let text: String
     var body: some View {
         NoteText(text).padding(.top, 8)
+    }
+}
+
+/// 选中图层时在下方直接提供的可折叠「基础调整」区块，避免为调曝光/白平衡切回左侧栏
+private struct BasicInlineSection: View {
+    @EnvironmentObject var doc: EditDocument
+    @Binding var basic: BasicSettings
+    @Binding var expanded: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Ink.text2)
+                        Text(L("基础调整", "Basic"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Ink.text)
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Ink.text3)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if doc.state.basic != BasicSettings() {
+                    Button {
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.75)) { doc.resetBasic() }
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(BareIconStyle(size: 24))
+                    .help(L("恢复全部基础调整", "Reset all basic adjustments"))
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+
+            if expanded {
+                BasicPanel(basic: $basic)
+                    .transition(.opacity)
+            }
+        }
     }
 }

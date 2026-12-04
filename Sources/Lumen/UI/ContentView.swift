@@ -4,6 +4,7 @@ import AppKit
 struct ContentView: View {
     @EnvironmentObject var doc: EditDocument
     @ObservedObject private var lang = LanguageSettings.shared
+    @ObservedObject private var lutLibrary = LutLibrary.shared
     @State private var columns: NavigationSplitViewVisibility = .all
 
     var body: some View {
@@ -57,6 +58,8 @@ struct ContentView: View {
                 Button(L("载入预设…", "Load Preset…")) { doc.loadPreset() }
                 Divider()
                 Button(L("导入胶片 LUT (.cube)…", "Import Film LUT (.cube)…")) { doc.presentImportLutsPanel() }
+                Button(L("批量导出收藏 LUT…", "Export Favorite LUTs…")) { doc.exportFavoriteLuts() }
+                    .disabled(!lutLibrary.entries.contains(where: \.isFavorite))
                 Button(L("导出 LUT（.cube）…", "Export LUT (.cube)…")) { doc.exportLUT() }
                 Divider()
                 Picker(L("语言", "Language"), selection: $lang.language) {

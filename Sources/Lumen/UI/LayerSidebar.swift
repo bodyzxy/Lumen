@@ -4,6 +4,7 @@ import AppKit
 struct LayerSidebar: View {
     @EnvironmentObject var doc: EditDocument
     @State private var showPalette = false
+    @AppStorage("lumen.sidebar.showLooks") private var showLooks = true
 
     private var selection: Binding<UUID?> {
         Binding(
@@ -67,11 +68,27 @@ struct LayerSidebar: View {
 
             // 没有照片时不显示风格（缩略图是用你的照片生成的）
             if doc.hasImage {
-                Section(L("风格", "Looks")) {
-                    PresetGrid()
-                        .selectionDisabled()
-                        .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
-                        .transition(.focusPull)
+                Section {
+                    if showLooks {
+                        PresetGrid()
+                            .selectionDisabled()
+                            .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 8, trailing: 8))
+                            .transition(.focusPull)
+                    }
+                } header: {
+                    Button {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showLooks.toggle() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(L("风格", "Looks"))
+                            Image(systemName: showLooks ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Ink.text3)
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -196,22 +213,8 @@ struct PresetTile: View {
         Button {
             doc.applyBuiltInPreset(preset)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                ZStack {
-                    Rectangle().fill(Ink.washStrong)
-                    if let img = image {
-                        Image(decorative: img, scale: 1)
-                            .resizable()
-                            .scaledToFill()
-                            .transition(.opacity)
-                    }
-                }
-                .frame(height: 62)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(Rectangle().strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5))
-                .shadow(color: .black.opacity(hover ? 0.14 : 0), radius: 8, x: 0, y: 4)
-                .scaleEffect(hover ? 1.035 : 1)
+            VStack(alignment: .leading, spacing: 4) {
+                TileThumbnail(image: image, active: false, hover: hover)
 
                 Text(preset.name)
                     .font(.system(size: 11))
@@ -227,14 +230,50 @@ struct PresetTile: View {
     }
 }
 
+/// 固定高度且不随图片宽高比撑宽的缩略图容器（避免横图挤占网格宽度）
+private struct TileThumbnail: View {
+    let image: CGImage?
+    let active: Bool
+    let hover: Bool
+
+    var body: some View {
+        Color.clear
+            .frame(height: 48)
+            .frame(maxWidth: .infinity)
+            .background(Ink.washStrong)
+            .overlay {
+                if let img = image {
+                    Image(decorative: img, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                }
+            }
+            .clipped()
+            .overlay(
+                Rectangle().strokeBorder(
+                    active ? Ink.text : Color.black.opacity(0.06),
+                    lineWidth: active ? 1.5 : 0.5
+                )
+            )
+            .shadow(color: .black.opacity(hover ? 0.14 : (active ? 0.06 : 0)), radius: 8, x: 0, y: 4)
+            .scaleEffect(hover ? 1.035 : 1)
+    }
+}
+
 // MARK: - 用户胶片 LUT 库（支持导入 .cube 并生成实时缩略图）
 
 struct UserLutSection: View {
     @EnvironmentObject var doc: EditDocument
     @ObservedObject private var library = LutLibrary.shared
     @State private var renamingId: String?
+    @AppStorage("lumen.sidebar.lutCompact") private var compactList = false
+    @AppStorage("lumen.sidebar.lutFavoritesOnly") private var favoritesOnly = false
 
     var body: some View {
+        let activeId = doc.hasImage ? doc.activeUserLutId : nil
+        let hasFavorites = library.entries.contains(where: \.isFavorite)
+        let displayedEntries = favoritesOnly ? library.entries.filter(\.isFavorite) : library.entries
         Section {
             if library.entries.isEmpty {
                 Button {
@@ -257,10 +296,23 @@ struct UserLutSection: View {
                 .buttonStyle(.plain)
                 .selectionDisabled()
                 .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
-            } else if doc.hasImage {
-                let activeId = doc.activeUserLutId
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 12) {
-                    ForEach(library.entries) { entry in
+            } else if displayedEntries.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("还没有收藏的胶片 LUT，把鼠标移到卡片上点击星标即可收藏。",
+                           "No favorite LUTs yet. Hover any LUT and click its star to save it here."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Ink.text3)
+                        .lineSpacing(2)
+                    Button(L("显示全部 LUT", "Show All LUTs")) {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { favoritesOnly = false }
+                    }
+                    .buttonStyle(TextLinkStyle())
+                }
+                .padding(.vertical, 6)
+                .selectionDisabled()
+            } else if doc.hasImage && !compactList {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 10) {
+                    ForEach(displayedEntries) { entry in
                         UserLutTile(
                             entry: entry,
                             image: doc.presetThumbnails[userLutPath(entry.id)],
@@ -272,11 +324,12 @@ struct UserLutSection: View {
                     }
                 }
                 .selectionDisabled()
-                .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
+                .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 10, trailing: 8))
             } else {
-                ForEach(library.entries) { entry in
+                ForEach(displayedEntries) { entry in
                     UserLutCompactRow(
                         entry: entry,
+                        active: activeId == entry.id,
                         renaming: renamingId == entry.id,
                         onStartRename: { renamingId = entry.id },
                         onEndRename: { renamingId = nil }
@@ -285,26 +338,60 @@ struct UserLutSection: View {
                 }
             }
         } header: {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Text(L("胶片 LUT", "Film LUTs"))
                 HelpBadge(key: "filmLuts")
-                Spacer()
-                Button {
-                    library.openDir()
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11, weight: .light))
+                Spacer(minLength: 4)
+                HStack(spacing: 1) {
+                    if !library.entries.isEmpty {
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { favoritesOnly.toggle() }
+                        } label: {
+                            Image(systemName: favoritesOnly ? "star.fill" : "star")
+                                .font(.system(size: 10.5, weight: .light))
+                                .foregroundStyle(favoritesOnly ? Color(red: 0.9, green: 0.64, blue: 0.1) : Ink.text2)
+                        }
+                        .buttonStyle(BareIconStyle(size: 20, active: favoritesOnly))
+                        .help(favoritesOnly ? L("显示全部胶片 LUT", "Show all film LUTs") : L("仅看收藏的胶片 LUT", "Show favorites only"))
+
+                        Button {
+                            doc.exportFavoriteLuts()
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 10.5, weight: .light))
+                        }
+                        .buttonStyle(BareIconStyle(size: 20))
+                        .disabled(!hasFavorites)
+                        .opacity(hasFavorites ? 1 : 0.35)
+                        .help(hasFavorites ? L("批量导出收藏的 LUT", "Export favorite LUTs") : L("先点击星标收藏后再导出", "Star some LUTs to export them"))
+                    }
+                    if doc.hasImage && !library.entries.isEmpty {
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { compactList.toggle() }
+                        } label: {
+                            Image(systemName: compactList ? "square.grid.2x2" : "list.bullet")
+                                .font(.system(size: 10.5, weight: .light))
+                        }
+                        .buttonStyle(BareIconStyle(size: 20))
+                        .help(compactList ? L("切换到缩略图网格", "Switch to thumbnail grid") : L("切换到紧凑列表", "Switch to compact list"))
+                    }
+                    Button {
+                        library.openDir()
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10.5, weight: .light))
+                    }
+                    .buttonStyle(BareIconStyle(size: 20))
+                    .help(L("打开 LUT 文件夹（可直接放入 .cube，再点导入或刷新）", "Open LUTs folder"))
+                    Button {
+                        doc.presentImportLutsPanel()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(BareIconStyle(size: 20))
+                    .help(L("导入 .cube 胶片 LUT（可多选，也支持直接拖入窗口）", "Import .cube film LUTs (or drag & drop into window)"))
                 }
-                .buttonStyle(BareIconStyle(size: 22))
-                .help(L("打开 LUT 文件夹（可直接放入 .cube，再点导入或刷新）", "Open LUTs folder"))
-                Button {
-                    doc.presentImportLutsPanel()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(BareIconStyle(size: 22))
-                .help(L("导入 .cube 胶片 LUT（可多选，也支持直接拖入窗口）", "Import .cube film LUTs (or drag & drop into window)"))
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -335,35 +422,34 @@ private struct UserLutTile: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Button {
-                doc.applyUserLut(entry, mode: .layer)
-            } label: {
-                ZStack {
-                    Rectangle().fill(Ink.washStrong)
-                    if let img = image {
-                        Image(decorative: img, scale: 1)
-                            .resizable()
-                            .scaledToFill()
-                            .transition(.opacity)
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            ZStack(alignment: .topTrailing) {
+                Button {
+                    doc.applyUserLut(entry, mode: .layer)
+                } label: {
+                    TileThumbnail(image: image, active: active, hover: hover)
+                        .contentShape(Rectangle())
                 }
-                .frame(height: 62)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .overlay(
-                    Rectangle().strokeBorder(
-                        active ? Ink.text : Color.black.opacity(0.06),
-                        lineWidth: active ? 1.5 : 0.5
-                    )
-                )
-                .shadow(color: .black.opacity(hover ? 0.14 : (active ? 0.06 : 0)), radius: 8, x: 0, y: 4)
-                .scaleEffect(hover ? 1.035 : 1)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help(L("\(entry.name) · \(entry.size)³ LUT（点击保留基础调整并套用，右键可重置或管理）",
+                        "\(entry.name) · \(entry.size)³ LUT"))
+
+                if entry.isFavorite || hover {
+                    Button {
+                        doc.toggleUserLutFavorite(entry)
+                    } label: {
+                        Image(systemName: entry.isFavorite ? "star.fill" : "star")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(entry.isFavorite ? Color(red: 0.96, green: 0.74, blue: 0.18) : Color.white.opacity(0.92))
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.black.opacity(0.42)))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(4)
+                    .help(entry.isFavorite ? L("取消收藏", "Remove from favorites") : L("收藏", "Add to favorites"))
+                    .transition(.opacity)
+                }
             }
-            .buttonStyle(.plain)
-            .help(L("\(entry.name) · \(entry.size)³ LUT（点击保留基础调整并套用，右键可重置或管理）",
-                    "\(entry.name) · \(entry.size)³ LUT"))
             .onHover { h in withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { hover = h } }
 
             if renaming {
@@ -395,8 +481,10 @@ private struct UserLutTile: View {
         }
         .overlay {
             TileContextMenu(
+                isFavorite: entry.isFavorite,
                 onApply: { doc.applyUserLut(entry, mode: .layer) },
                 onResetAndApply: { doc.applyUserLut(entry, mode: .resetAll) },
+                onToggleFavorite: { doc.toggleUserLutFavorite(entry) },
                 onRename: onStartRename,
                 onDelete: { doc.removeUserLut(entry) }
             )
@@ -407,8 +495,10 @@ private struct UserLutTile: View {
 /// 在 List 同一行内的 LazyVGrid 中，SwiftUI 的 .contextMenu 会被 NSTableView 整行劫持为第一张卡片的菜单；
 /// 这里只拦截右键和 Ctrl+左键弹出独立 NSMenu，其它鼠标事件直接穿透给下方的 Button / TextField。
 private struct TileContextMenu: NSViewRepresentable {
+    let isFavorite: Bool
     let onApply: () -> Void
     let onResetAndApply: () -> Void
+    let onToggleFavorite: () -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
 
@@ -421,21 +511,26 @@ private struct TileContextMenu: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: RightClickMenuView, context: Context) {
+        context.coordinator.isFavorite = isFavorite
         context.coordinator.onApply = onApply
         context.coordinator.onResetAndApply = onResetAndApply
+        context.coordinator.onToggleFavorite = onToggleFavorite
         context.coordinator.onRename = onRename
         context.coordinator.onDelete = onDelete
         nsView.coordinator = context.coordinator
     }
 
     final class Coordinator: NSObject {
+        var isFavorite = false
         var onApply: () -> Void = {}
         var onResetAndApply: () -> Void = {}
+        var onToggleFavorite: () -> Void = {}
         var onRename: () -> Void = {}
         var onDelete: () -> Void = {}
 
         @objc func apply() { onApply() }
         @objc func resetAndApply() { onResetAndApply() }
+        @objc func toggleFavorite() { onToggleFavorite() }
         @objc func rename() { onRename() }
         @objc func delete() { onDelete() }
 
@@ -449,6 +544,7 @@ private struct TileContextMenu: NSViewRepresentable {
             menu.addItem(item(L("套用（保留基础调整）", "Apply (Keep Basic)"), #selector(apply)))
             menu.addItem(item(L("重置并套用", "Reset & Apply"), #selector(resetAndApply)))
             menu.addItem(.separator())
+            menu.addItem(item(isFavorite ? L("取消收藏", "Remove from Favorites") : L("收藏", "Add to Favorites"), #selector(toggleFavorite)))
             menu.addItem(item(L("重命名", "Rename"), #selector(rename)))
             menu.addItem(item(L("删除", "Delete"), #selector(delete)))
             return menu
@@ -493,10 +589,12 @@ private final class RightClickMenuView: NSView {
 private struct UserLutCompactRow: View {
     @EnvironmentObject var doc: EditDocument
     let entry: UserLutEntry
+    let active: Bool
     let renaming: Bool
     let onStartRename: () -> Void
     let onEndRename: () -> Void
 
+    @State private var hover = false
     @State private var draft = ""
     @FocusState private var focused: Bool
 
@@ -510,10 +608,10 @@ private struct UserLutCompactRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: "cube")
+            Image(systemName: active ? "cube.fill" : "cube")
                 .font(.system(size: 11.5))
                 .frame(width: 18)
-                .foregroundStyle(Ink.text3)
+                .foregroundStyle(active ? Ink.text : Ink.text3)
             if renaming {
                 TextField("", text: $draft)
                     .textFieldStyle(.plain)
@@ -535,18 +633,43 @@ private struct UserLutCompactRow: View {
                     }
             } else {
                 Text(entry.name)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Ink.text2)
+                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? Ink.text : Ink.text2)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            if entry.isFavorite || hover {
+                Button {
+                    doc.toggleUserLutFavorite(entry)
+                } label: {
+                    Image(systemName: entry.isFavorite ? "star.fill" : "star")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(entry.isFavorite ? Color(red: 0.9, green: 0.64, blue: 0.1) : Ink.text3)
+                }
+                .buttonStyle(.plain)
+                .help(entry.isFavorite ? L("取消收藏", "Remove from favorites") : L("收藏", "Add to favorites"))
+            }
             Text("\(entry.size)³")
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(Ink.text3)
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture {
+            if doc.hasImage && !renaming {
+                doc.applyUserLut(entry, mode: .layer)
+            }
+        }
         .contextMenu {
+            if doc.hasImage {
+                Button(L("套用（保留基础调整）", "Apply (Keep Basic)")) { doc.applyUserLut(entry, mode: .layer) }
+                Button(L("重置并套用", "Reset & Apply")) { doc.applyUserLut(entry, mode: .resetAll) }
+                Divider()
+            }
+            Button(entry.isFavorite ? L("取消收藏", "Remove from Favorites") : L("收藏", "Add to Favorites")) {
+                doc.toggleUserLutFavorite(entry)
+            }
             Button(L("重命名", "Rename")) { onStartRename() }
             Button(L("删除", "Delete"), role: .destructive) { doc.removeUserLut(entry) }
         }

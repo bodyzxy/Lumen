@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct LumenCommands: Commands {
     @ObservedObject var doc: EditDocument
     @ObservedObject var lang = LanguageSettings.shared
+    @ObservedObject private var lutLibrary = LutLibrary.shared
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -118,6 +119,8 @@ struct LumenCommands: Commands {
                 .keyboardShortcut("e")
                 .disabled(doc.previewImage == nil)
             Button(L("导入胶片 LUT (.cube)…", "Import Film LUT (.cube)…")) { doc.presentImportLutsPanel() }
+            Button(L("批量导出收藏 LUT…", "Export Favorite LUTs…")) { doc.exportFavoriteLuts() }
+                .disabled(!lutLibrary.entries.contains(where: \.isFavorite))
             Button(L("导出 LUT…", "Export LUT…")) { doc.exportLUT() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             Divider()

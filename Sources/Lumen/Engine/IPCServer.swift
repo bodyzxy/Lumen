@@ -431,6 +431,7 @@ final class IPCServer {
                     "name": e.name,
                     "size": e.size,
                     "file_name": e.fileName,
+                    "is_favorite": e.isFavorite,
                     "path": userLutPath(e.id)
                 ]
             }
